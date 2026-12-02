@@ -1,6 +1,7 @@
 #include "ask.h"
 #include "net.h"
 #include "secrets.h"
+#include "root_certs.h"
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <WiFiClientSecure.h>
@@ -54,6 +55,9 @@ static char playerReason[24] = "";
 static unsigned long playerCount = 0;
 
 static void askTask(void *param);
+static bool readyToSend();
+static void secure(WiFiClientSecure &client);
+static void printTlsError(WiFiClientSecure &client);
 static void sendQuestion(const char *text);
 static void fetchBriefing();
 static void storeAnswer(const Answer &a);
@@ -245,6 +249,34 @@ static void askTask(void *param)
     }
 }
 
+// Wi-Fi is up and the clock is set. Checking a certificate means checking its dates, so with
+// the clock still at 1970 (the first seconds after Wi-Fi connects, before the time arrives)
+// every certificate would look not valid yet. Reads time() directly rather than localNow(),
+// which keeps its own cache and isn't meant to be shared with this task
+static bool readyToSend()
+{
+    const time_t JAN_2024 = 1704067200;
+    return isOnline() && time(nullptr) >= JAN_2024;
+}
+
+// every connection checks the server's certificate against the roots in root_certs.h,
+// instead of trusting whatever answers
+static void secure(WiFiClientSecure &client)
+{
+    client.setCACert(ROOT_CERTS);
+}
+
+// a negative status means the connection itself failed. If it was the certificate check,
+// the TLS library says why ("certificate verify failed" and the like)
+static void printTlsError(WiFiClientSecure &client)
+{
+    char why[100];
+    if (client.lastError(why, sizeof(why)) != 0)
+    {
+        Serial.printf("  TLS: %s\n", why);
+    }
+}
+
 // the only place that writes the shared answer
 static void storeAnswer(const Answer &a)
 {
@@ -319,6 +351,13 @@ static void sendQuestion(const char *text)
         storeFallback("Brain offline", "I'm offline right now. No wifi connection", "sad");
         return;
     }
+    if (!readyToSend())
+    {
+        // the first few seconds after Wi-Fi connects, before the clock is set
+        Serial.println("clock not set yet, can't check the server's certificate");
+        storeFallback("One sec", "Still waking up, ask me again in a few seconds.", "sleepy");
+        return;
+    }
 
     // let ArduinoJson build the body so quotes in the question get escaped
     JsonDocument req;
@@ -328,7 +367,7 @@ static void sendQuestion(const char *text)
 
     WiFiClientSecure client;
     HTTPClient http;
-    client.setInsecure();
+    secure(client);
     http.begin(client, String(SERVER_URL) + "/ask");
     http.addHeader("Content-Type", "application/json");
     http.addHeader("X-Steve-Key", STEVE_KEY);
@@ -350,6 +389,7 @@ static void sendQuestion(const char *text)
     {
         // negative = never got a response (Render down, no Wi-Fi, timed out)
         Serial.printf("ask failed, status %d after %lu ms\n", status, postTime);
+        printTlsError(client);
         http.end();
         storeFallback("Brain offline", "I can't reach my brain right now.", "sad");
         return;
@@ -392,7 +432,7 @@ static void fetchNowPlaying()
     // = {} zeroes everything, so ok is false and every failure below can store n as it is
     NowPlaying n = {};
 
-    if (!isOnline())
+    if (!readyToSend())
     {
         storeNowPlaying(n); // quietly: it'd print every 5 seconds while Wi-Fi is down
         return;
@@ -400,7 +440,7 @@ static void fetchNowPlaying()
 
     WiFiClientSecure client;
     HTTPClient http;
-    client.setInsecure();
+    secure(client);
     http.begin(client, String(SERVER_URL) + "/now-playing");
     http.addHeader("X-Steve-Key", STEVE_KEY);
     // short: a poll that waits a minute is out of date by the time it answers.
@@ -421,6 +461,7 @@ static void fetchNowPlaying()
         {
             // 503 means Spotify needs logging in again (tools/spotify_login.py)
             Serial.printf("now playing failed, status %d after %lu ms\n", status, getTime);
+            printTlsError(client);
         }
         http.end();
         storeNowPlaying(n);
@@ -455,7 +496,7 @@ static void fetchNowPlaying()
 
 static void fetchArt(const char *artId)
 {
-    if (artDownload == nullptr || !isOnline())
+    if (artDownload == nullptr || !readyToSend())
     {
         storeArt(artId, false);
         return;
@@ -463,7 +504,7 @@ static void fetchArt(const char *artId)
 
     WiFiClientSecure client;
     HTTPClient http;
-    client.setInsecure();
+    secure(client);
     http.begin(client, String(SERVER_URL) + "/art/" + artId + "?size=" + String(ART_SIZE));
     http.addHeader("X-Steve-Key", STEVE_KEY);
     http.setTimeout(10000);
@@ -473,6 +514,7 @@ static void fetchArt(const char *artId)
     if (status != 200)
     {
         Serial.printf("album art failed, status %d\n", status);
+        printTlsError(client);
         http.end();
         storeArt(artId, false);
         return;
@@ -525,11 +567,11 @@ static void sendPlayer(const char *action)
     char reason[24] = "offline";
     bool ok = false;
 
-    if (isOnline())
+    if (readyToSend())
     {
         WiFiClientSecure client;
         HTTPClient http;
-        client.setInsecure();
+        secure(client);
         http.begin(client, String(SERVER_URL) + "/player/" + action);
         http.addHeader("X-Steve-Key", STEVE_KEY);
         http.setTimeout(10000);
@@ -552,6 +594,7 @@ static void sendPlayer(const char *action)
         {
             // 503 means Spotify needs logging in again, with the control permission this time
             snprintf(reason, sizeof(reason), "status %d", status);
+            printTlsError(client);
         }
         http.end();
     }
@@ -569,7 +612,7 @@ static void fetchBriefing()
     // can just store b as it is
     Briefing b = {};
 
-    if (!isOnline())
+    if (!readyToSend())
     {
         Serial.println("offline, can't fetch the briefing");
         storeBriefing(b);
@@ -578,7 +621,7 @@ static void fetchBriefing()
 
     WiFiClientSecure client;
     HTTPClient http;
-    client.setInsecure();
+    secure(client);
     http.begin(client, String(SERVER_URL) + "/briefing");
     http.addHeader("X-Steve-Key", STEVE_KEY);
     // fetched in the background before 9, so it can wait out a cold start. 65 s is about the
@@ -598,6 +641,7 @@ static void fetchBriefing()
         else
         {
             Serial.printf("briefing failed, status %d after %lu ms\n", status, getTime);
+            printTlsError(client);
         }
         http.end();
         storeBriefing(b);

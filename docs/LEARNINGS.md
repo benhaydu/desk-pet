@@ -272,3 +272,75 @@ Notes on what I learned in each phase of the desk pet build. The point is to be 
 - **The player acts on taps and stops at safe points.** `skipping` and `stopping` are flags the `Hold` step reads, never actions taken immediately, so a tap during a slide or a blink can't cut it in half.
 - **A function defined in a header has to be `inline`** (and `constexpr` implies it), or every file that includes it defines it again and the linker refuses.
 - **Windows blocked `pip.exe`** with an Application Control policy because the launcher isn't signed. `python -m pip` runs the same code inside the signed `python.exe`.
+
+---
+
+## Phase 8: Now Playing
+
+### Logging in to Spotify
+
+- **The board never sees anything Spotify gives me.** Spotify uses the authorization code flow: I approve the app once in a browser, Spotify sends a one-time code back, and that code plus the client secret becomes an access token (good for an hour) and a refresh token (good until I revoke it). The refresh token lives in `.env` and Render's settings. The board only ever talks to my server, same as with the Anthropic key.
+- **The login runs once, on my PC.** `tools/spotify_login.py` opens the approval page and listens on `http://127.0.0.1:8888/callback` to catch the code. Spotify only allows loopback addresses (not `localhost`) for that, and the address has to match the one in the app's dashboard exactly.
+- **Why the client secret?** The code alone only proves someone clicked "approve". Swapping it for tokens also needs the secret, which proves the request is from my app. That's why the secret stays on the PC and the server, and never goes in the firmware or the repo.
+- **The `state` check.** The script sends a random value with the login and rejects any reply that doesn't bring the same value back, so a redirect I didn't start can't sneak a code in.
+- **Bugs in my login script:** the approval page is `accounts.spotify.com/authorize`, not `spotify.com` (which gave "This page is out of tune"). `parse_qs` returns a list for every key, so the code is `params["code"][0]`. Scopes are space-separated, and the ones I need are `user-read-currently-playing user-read-playback-state user-modify-playback-state`.
+- **The redirect URL contains the code,** so it shouldn't be pasted anywhere. The code is single-use and short-lived, but it's still a credential.
+
+### The server (`spotify.py`)
+
+- **Refresh a minute early, and keep the token between calls.** The access token is cached with the time it runs out, so it's refreshed about once an hour instead of on every request. Spotify sometimes hands back a new refresh token too, and then that one's the one to keep.
+- **`time.monotonic()` for timing, not `time.time()`.** The wall clock can jump (time sync, daylight saving). The monotonic clock only goes forward, which is what "how long ago" needs.
+- **204 means nothing is playing, and has no body.** Calling `.json()` on it crashes, so check the status first. Ads and podcasts come back without a song, and count as not playing too.
+- **A 3 second cache** means the board polling every 5 s (or two boards, or me in `/docs`) can't hammer Spotify. A cached answer's progress is moved along by its age, on a copy, so the cached one stays as it was.
+- **Bugs in my `get_access_token`:** `os.getenviron` (not a thing), `acess_token`, an `if` in the wrong place, using `err_data` outside the block that set it, and a variable that was never defined. Python only finds these when that exact line runs, so the function looked fine until the one path that hit each bug. Also, Spotify's times are in milliseconds and Python's are in seconds.
+- **Spotify stopped giving apps a song's tempo in 2024.** `tempo.py` asks Deezer instead: by ISRC first (a song's barcode, the same on every service), then by searching artist and title. Many songs come back as 0, meaning unknown. Each song is looked up once and cached.
+- **Controlling playback** is a PUT for pause and play and a POST for next, and needs Premium plus the `user-modify-playback-state` scope. A 404 means no device is active. After a command the cached summary is thrown away, so the next check asks Spotify instead of returning the old state.
+- **401s on Render** were a `STEVE_KEY` that didn't match. A key pasted with a stray space or newline never matches, so the server now `.strip()`s it.
+
+### Album covers
+
+- **The server does the image work, the board just copies bytes.** Decoding a JPEG on the board is slow and memory-hungry. `art.py` downloads the cover, shrinks it to 120×120, and converts it to the screen's own 16-bit colour format (RGB565: 5 bits red, 6 green, 5 blue). 120×120 × 2 bytes = 28,800 bytes, sent as raw pixels.
+- **`struct.pack('<...H')`** writes each pixel low byte first, which is how the ESP32 stores a `uint16_t`. The bytes can go straight into a `uint16_t` array with no conversion.
+- **The server only fetches URLs Spotify gave it.** `/art/{art_id}` looks the id up in what Spotify sent. A request can't make my server download any URL it likes.
+- **The board streams the cover into PSRAM.** `readBytes` in a loop until all 28,800 bytes are in, and anything short is a failure. Two buffers: the network task downloads into its own and only takes the lock to copy, so drawing never waits on Wi-Fi.
+- **Check which album a cover is for before using it.** A slow download for the previous song mustn't replace the cover of the one playing now.
+- **`pushImage` needs `setSwapBytes(true)`.** The display wants the high byte first, and without the swap the colours come out wrong.
+- **`tools/view_art.py`** turns the server's bytes back into a picture on my PC, so I could check the conversion without the board. 120 px looks a bit soft, but that's the size, not a bug.
+- **The accent colour comes from the cover.** Every 7th pixel goes into one of 12 hue buckets, weighted by how colourful and bright it is, and greys count for nothing. The winning hue is brightened so it shows on black, and used for the artist and the progress bar. A black and white cover gets light grey. My first version used the colour somewhere too small to notice. If a design choice isn't seen, it doesn't count.
+
+### The Now Playing screen
+
+- **Two views fighting over the face.** The timer and the music both move and shrink Steve. When one finished, it reset the face, even if the other had just taken it. The rule now: only undo what you set yourself. Each view remembers whether the face is its own, and the shift is eased inside `eyes.cpp`, so a handover can't make him jump.
+- **Order inside `loop()` matters.** `updateMusic()` runs before `updateTimerView()`, so the music steps aside in the same frame a timer takes over, and never undoes the timer's layout.
+- **Slow motion shows as steps.** Steve moves in whole pixels, so a slow 3 px move is three separate jumps, and his eyes visibly inched up. Nods became quick 260 ms dips with stillness in between, and glances became quick moves. Slow songs just get longer pauses between nods.
+- **No tempo, no nodding.** A default 100 BPM looked wrong on every slow song. Faking it was worse than not doing it. Above 130 BPM he nods every other beat, because full speed looks frantic.
+- **Spotify calls your last song "paused" for hours.** After a reboot, Steve showed yesterday's song. Now a paused song only stays up if Steve saw it playing first, or paused it himself.
+- **The gap between songs reads as "not playing."** The screen waits 12 s before hiding, so it doesn't flash away between tracks.
+- **Push only what changed.** Steve's box never overlaps the cover, the text or the bar, so most frames only push his box. A push that covers the headline strip has to redraw the headline, or it gets wiped (`drawHeadline(Rect pushed)`).
+- **Two commands called `/play`.** The briefing replay became `/replay`.
+
+### Taps and the touch wire
+
+- **One tap pauses or plays, two skip.** After a tap, Steve waits 350 ms for another before deciding. That's about what earbuds do, and short enough that a single tap doesn't feel slow. No "back", because three taps on a wire is asking for mistakes.
+- **Show the change straight away, then check.** The pause sign appears the moment I tap, and the board asks Spotify again 1 s later instead of 5. If the command failed, that check puts the screen right.
+- **A check that's already on its way is out of date.** It was asked before the tap, so its answer would undo what the screen just showed. `skipStale` ignores that one answer.
+- **A bare wire flickers.** Near the threshold the reading bounced, and one tap counted as two. Now a press needs 2 readings in a row (20 ms apart) and a release needs 4. There's also hysteresis: the reading has to go well above normal to press (2.0×) but only come partly back down to release (1.5×), so noise near one line can't flip it back and forth. `/touch` prints the readings.
+- **The network queue went from 2 to 4 deep,** because questions, briefings, now playing checks, covers and player commands all share one task.
+- **When nothing shows up, check the boring causes first.** Twice it was the network being down, and once the Claude key had expired. Neither was a code bug.
+
+### Checking the server's certificate
+
+- **`setInsecure()` encrypted, but didn't check who was on the other end.** Anyone on my Wi-Fi could have pretended to be the server and read `STEVE_KEY` from the first request. Now every connection uses `setCACert` with pinned roots in `root_certs.h`.
+- **Pin the roots, not the server's own certificate.** The `onrender.com` certificate is replaced every few months, and its issuer (WE1) can change too. Roots last for years. I pinned two: GTS Root R4 (Google's, the one my chain uses today) and ISRG Root X1 (Let's Encrypt's), in case Render ever switches.
+- **The clock has to be set first.** A certificate has valid-from and valid-to dates, and at boot the clock says 1970, so every certificate looks not valid yet. Requests wait until the time is after 2024. A question asked in those first seconds gets "One sec".
+- **Where roots come from.** Read the chain in the browser's certificate viewer, get the root's PEM, and check its SHA-256 fingerprint against a second, independent source (Python's `certifi` bundle, the CA's own site). `tools/check_roots.py` does that check.
+- **`client.lastError()`** says why a connection failed ("certificate verify failed" and so on) instead of just a negative status code.
+- **The browser's "QUIC, X25519MLKEM768, AES_128_GCM"** describes the browser's own connection. QUIC is HTTP over UDP, X25519MLKEM768 is the key exchange (a normal one combined with a post-quantum one), and AES-128-GCM encrypts the data. The board uses its own, older settings over TCP. Same server, different connection.
+- **PowerShell broke a `python -c` one-liner** by eating the quotes. A short script file avoids the quoting fight entirely.
+
+### Reviewing and measuring
+
+- **A full review found bugs that only showed in combinations:** an old paused song at boot, a push wiping the headline, and the queue filling up when several kinds of request arrived together. Each feature worked on its own.
+- **Not every fix is worth it.** Polling less often wouldn't save Render hours (the free tier counts time awake, and Steve keeps it awake either way), and polling already stops at night. So that idea was dropped.
+- **Unfamiliar packages aren't automatically suspicious.** `httpx2` and `httpcore2` turned up in my environment. They're forks maintained by Pydantic, pulled in by the Anthropic SDK. The habit is to check where a package comes from before panicking or deleting it.
+- **Measure before building.** Every request opens a new TLS connection, and I suspected that would fragment the heap over time. Instead of building keep-alive on a guess, `logHeap()` logs free memory, the lowest it's been, and the biggest free block, for both internal RAM and PSRAM. The first test already corrected my estimate: one connection takes about 55 KB of internal RAM (I'd guessed 40) and about 14 KB of PSRAM. The long-run results decide whether keep-alive is worth it.

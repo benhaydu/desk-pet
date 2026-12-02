@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <TFT_eSPI.h>
+#include <esp_heap_caps.h>
 #include "net.h"
 #include "pins.h"
 #include "eyes.h"
@@ -31,6 +32,8 @@ const long MAX_TIMER_MINUTES = 180;
 const unsigned long NOW_PLAYING_POLL_MS = 5000; // how often to ask the server what's playing
 const unsigned long AFTER_COMMAND_MS = 1000;    // after a pause, play or skip, check again this soon
 
+const unsigned long HEAP_LOG_MS = 5 * 60 * 1000UL; // how often to log memory while we watch for fragmentation
+
 // not static, the drawing modules (eyes, headline, scene, panel, reading, sleep, timerview, vine, music) use it through extern
 TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite frame = TFT_eSprite(&tft);
@@ -40,6 +43,7 @@ unsigned long lastFrameTime = 0;
 
 static Rect combine(Rect a, Rect b);
 static long parseMinutes(const char *text);
+static void logHeap();
 
 void setup()
 {
@@ -60,6 +64,9 @@ void setup()
   networkInit();
   askStart();
   musicInit();
+
+  Serial.println("heap,uptime_min,int_free,int_min,int_big,ps_free,ps_min,ps_big");
+  logHeap();
 }
 
 void loop()
@@ -292,6 +299,10 @@ void loop()
     else if (strcmp(question, "/full") == 0)
     {
       setFaceMode(FACE_FULL);
+    }
+    else if (strcmp(question, "/heap") == 0)
+    {
+      logHeap();
     }
     else if (strcmp(question, "/touch") == 0)
     {
@@ -598,6 +609,14 @@ void loop()
     holdingMood = false;
   }
 
+  // keeps going at night on purpose: polling stops then, so it shows what the heap does without it
+  static unsigned long heapLoggedAt = 0;
+  if (millis() - heapLoggedAt >= HEAP_LOG_MS)
+  {
+    heapLoggedAt = millis();
+    logHeap();
+  }
+
   // dark screen, nothing to animate: let the chip idle between passes instead of spinning.
   // 10 ms is still twice as often as the touch pad is read, so taps aren't missed
   if (sleepScreenDark())
@@ -628,4 +647,18 @@ static long parseMinutes(const char *text)
     return -1;
   }
   return n;
+}
+
+// one CSV line of memory numbers, for both pools. "min" is the lowest free has been since boot,
+// "big" is the largest single free piece. A connection needs a big piece, not just lots of free
+static void logHeap()
+{
+  Serial.printf("heap,%lu,%u,%u,%u,%u,%u,%u\n",
+                millis() / 60000,
+                heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
+                heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
 }

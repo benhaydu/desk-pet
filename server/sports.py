@@ -1,3 +1,4 @@
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -10,12 +11,24 @@ import httpx
 
 RECENT = timedelta(days=3)  # how far back a game still counts as "last night"
 LOCAL = ZoneInfo("America/Vancouver") # dates shown to Claude are in My time, not UTC
+FINAL_KEEP_S = 15 * 60  # how long a finished game stays up before the strip goes away
+MAX_GAME_LENGTH = timedelta(hours=5)  # a finished game that started earlier than this ended long ago
+SCOREBOARD_CACHE_S = 10  # ESPN only updates every few seconds, so this costs nothing in freshness
 
 # the teams the briefing follows, one more line here to follow another
 TEAMS = {
     "leafs": {"sport": "hockey", "league": "nhl", "team": "tor"},
     "saints": {"sport": "football", "league": "nfl", "team": "no"},
 }
+
+# ESPN says a game is over but not when it ended, so remember when we first saw it over.
+# Event id -> time.monotonic(). It gains one entry per finished game, a hundred or so a
+# season, and a server restart empties it anyway, so it never needs cleaning up
+_final_seen: dict[str, float] = {}
+
+# url -> (time.monotonic() when fetched, the scoreboard). Keyed by url so the NHL and NFL
+# boards are cached separately
+_scoreboards: dict[str, tuple[float, dict]] = {}
 
 
 def _fetch_json(url: str) -> dict | None:
@@ -156,6 +169,65 @@ def _scoreboard(sport: str, league: str, day: str) -> list:
             continue
 
     return games
+
+
+def _has_team(competition: dict, team: str) -> bool:
+    # does this game have our team in it, on either side
+    return any(c["team"]["abbreviation"].upper() == team.upper() for c in competition["competitors"])
+
+
+def _current_scoreboard(sport: str, league: str) -> dict | None:
+    # ESPN's current game day, fetched at most once every SCOREBOARD_CACHE_S per league
+    url = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/scoreboard"
+    cached = _scoreboards.get(url)
+    if cached is not None and time.monotonic() - cached[0] < SCOREBOARD_CACHE_S:
+        return cached[1]
+
+    data = _fetch_json(url)
+    if data is not None:
+        # only keep good answers: after a failure the next call should try again, not wait
+        _scoreboards[url] = (time.monotonic(), data)
+        print(f"sports: fetched the {league} scoreboard")  # while testing, to see the cache work
+    return data
+
+
+def _live_game(sport: str, league: str, team: str) -> dict | None:
+    # our team's game today, from our side, if it's started. None if there isn't one
+    data = _current_scoreboard(sport, league)
+    if data is None:
+        return None
+
+    for event in data.get("events", []):
+        try:
+            competition = event["competitions"][0]
+            if not _has_team(competition, team):
+                continue
+
+            status = _status(event)
+            if status["state"] == "pre":
+                return None  # today's game hasn't started, and there's only one per game day
+            if status["state"] == "post":
+                if datetime.now(timezone.utc) - _parse_time(event["date"]) > MAX_GAME_LENGTH:
+                    return None  # an old game still on ESPN's board, after a restart say
+                ended = _final_seen.setdefault(event["id"], time.monotonic())
+                if time.monotonic() - ended > FINAL_KEEP_S:
+                    return None  # it's been up long enough
+
+            us, them = _split_sides(competition, team)
+            return {
+                "us": us["team"]["abbreviation"],
+                "them": them["team"]["abbreviation"],
+                "home": us["homeAway"] == "home",
+                "us_score": _score(us) or 0,
+                "them_score": _score(them) or 0,
+                "state": status["state"],         # "in" or "post"
+                "detail": status["shortDetail"],
+            }
+        except (KeyError, IndexError, ValueError, TypeError) as e:
+            print(f"skipped a game: {type(e).__name__} {e}")
+            continue
+
+    return None
 
 
 def _team_summary(sport: str, league: str, team: str) -> dict | None:

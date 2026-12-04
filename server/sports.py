@@ -1,6 +1,8 @@
 import time
+import threading
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from collections import deque
 
 import httpx
 
@@ -16,6 +18,16 @@ MAX_GAME_LENGTH = timedelta(hours=5)  # a finished game that started earlier tha
 SCOREBOARD_CACHE_S = 10  # ESPN only updates every few seconds, so this costs nothing in freshness
 SCHEDULE_CACHE_S = 60 * 60  # schedules barely change, an hour old is fine
 PUCK_DROP_GRACE = timedelta(minutes=30)  # games start a few minutes after the listed time
+MAX_DELAY_S = 300  # the longest delay /game accepts, and so how much history is kept
+
+
+# (time.monotonic(), what /game would have said at that moment), oldest first.
+# Newest goes on the right, old ones come off the left
+_history: deque[tuple[float, dict]] = deque()
+
+# the board and /docs can ask at the same moment, and FastAPI answers each on its own
+# thread. One at a time through the history, or one could read it while another adds
+_history_lock = threading.Lock()
 
 # the teams the briefing follows, one more line here to follow another
 TEAMS = {
@@ -309,8 +321,8 @@ def get_sports() -> dict:
     return {name: _team_summary(**t) for name, t in TEAMS.items()}
 
 
-def get_game() -> dict:
-    # what /game sends: our teams' games that are on or just finished, in TEAMS order (the
+def _game_now() -> dict:
+    # the live answer: our teams' games that are on or just finished, in TEAMS order (the
     # board shows the first if two overlap), and when nothing's on, how long until something is
     games = []
     for name, t in TEAMS.items():
@@ -334,9 +346,39 @@ def get_game() -> dict:
 
     return {"games": games, "next_in_s": next_in_s}
 
+def get_game(delay_s: int = 0) -> dict:
+    # what /game sends: the live answer as it was delay_s seconds ago, so a goal shows up
+    # when the stream shows it, not before. 0 means live
+    snapshot = _game_now()  # outside the lock, it can wait on ESPN
+    with _history_lock:
+        # the time is taken inside, so snapshots always go in oldest first
+        now = time.monotonic()
+        _remember(snapshot, now)
+        return _as_of(now - delay_s)
+
+def _remember(snapshot: dict, now: float) -> None:
+    # write down what /game said at `now`, and drop what no delay can ask for anymore.
+    # One snapshot older than the longest delay stays, it's the answer for that delay
+    _history.append((now, snapshot))
+    cutoff = now - MAX_DELAY_S
+    while len(_history) >= 2 and _history[1][0] <= cutoff:
+        _history.popleft()
+
+def _as_of(when: float) -> dict:
+    # what /game said at `when`: the newest snapshot at or before it. Walks back from
+    # the newest, so a normal delay is found in a few steps.
+    # get_game always remembers before asking, so the history is never empty here
+    for t, snapshot in reversed(_history):
+        if t <= when:
+            return snapshot
+    # nothing that old yet (just restarted, say): the oldest we have is the closest we
+    # can get, even if it's a little ahead of the stream for the first minute
+    return _history[0][1]
+
 
 if __name__ == "__main__":
     # only runs with `python sports.py`, not when main.py imports this
     import json
     print(json.dumps(get_sports(), indent=2))
     print(json.dumps(get_game(), indent=2))
+    

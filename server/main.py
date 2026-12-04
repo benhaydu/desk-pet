@@ -16,7 +16,7 @@ from briefing import BriefingResponse, build_briefing
 from screen import Expression, Scene, clean_for_screen, fit_text, pick_scene
 from spotify import PLAYER_ACTIONS, SpotifyAuthError, now_playing_summary, player
 from art import album_art
-from sports import get_game
+from sports import get_game, MAX_DELAY_S
 
 # pull the API keys out of .env before anything needs them
 load_dotenv()
@@ -309,9 +309,11 @@ def player_command(action: str, x_steve_key: str = Header(default="")) -> Player
 
 
 @app.get("/game")
-def game(x_steve_key: str = Header(default="")) -> GameResponse:
+def game(delay: int = 0, x_steve_key: str = Header(default="")) -> GameResponse:
     if not secrets.compare_digest(x_steve_key, steve_key):
         raise HTTPException(status_code=401, detail="Unauthorized")
+    if not 0 <= delay <= MAX_DELAY_S:
+        raise HTTPException(status_code=400, detail=f"delay has to be 0 to {MAX_DELAY_S} seconds")
 
     # never raises: ESPN failures come back as no games, so there's no 502 to send
     return get_game()

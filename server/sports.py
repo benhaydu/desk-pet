@@ -14,6 +14,8 @@ LOCAL = ZoneInfo("America/Vancouver") # dates shown to Claude are in My time, no
 FINAL_KEEP_S = 15 * 60  # how long a finished game stays up before the strip goes away
 MAX_GAME_LENGTH = timedelta(hours=5)  # a finished game that started earlier than this ended long ago
 SCOREBOARD_CACHE_S = 10  # ESPN only updates every few seconds, so this costs nothing in freshness
+SCHEDULE_CACHE_S = 60 * 60  # schedules barely change, an hour old is fine
+PUCK_DROP_GRACE = timedelta(minutes=30)  # games start a few minutes after the listed time
 
 # the teams the briefing follows, one more line here to follow another
 TEAMS = {
@@ -26,9 +28,9 @@ TEAMS = {
 # season, and a server restart empties it anyway, so it never needs cleaning up
 _final_seen: dict[str, float] = {}
 
-# url -> (time.monotonic() when fetched, the scoreboard). Keyed by url so the NHL and NFL
-# boards are cached separately
-_scoreboards: dict[str, tuple[float, dict]] = {}
+# url -> (time.monotonic() when fetched, the response). Keyed by url, so each league's
+# scoreboard and each team's schedule has its own entry
+_responses: dict[str, tuple[float, dict]] = {}
 
 
 def _fetch_json(url: str) -> dict | None:
@@ -176,19 +178,62 @@ def _has_team(competition: dict, team: str) -> bool:
     return any(c["team"]["abbreviation"].upper() == team.upper() for c in competition["competitors"])
 
 
-def _current_scoreboard(sport: str, league: str) -> dict | None:
-    # ESPN's current game day, fetched at most once every SCOREBOARD_CACHE_S per league
-    url = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/scoreboard"
-    cached = _scoreboards.get(url)
-    if cached is not None and time.monotonic() - cached[0] < SCOREBOARD_CACHE_S:
+def _cached_json(url: str, max_age_s: float) -> dict | None:
+    # _fetch_json, but reusing the last answer if it's younger than max_age_s
+    cached = _responses.get(url)
+    if cached is not None and time.monotonic() - cached[0] < max_age_s:
         return cached[1]
 
     data = _fetch_json(url)
     if data is not None:
         # only keep good answers: after a failure the next call should try again, not wait
-        _scoreboards[url] = (time.monotonic(), data)
-        print(f"sports: fetched the {league} scoreboard")  # while testing, to see the cache work
+        _responses[url] = (time.monotonic(), data)
     return data
+
+
+def _current_scoreboard(sport: str, league: str) -> dict | None:
+    # ESPN's current game day for a league
+    url = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/scoreboard"
+    return _cached_json(url, SCOREBOARD_CACHE_S)
+
+
+def _find_next(data: dict, team: str, after: datetime) -> tuple[datetime, dict] | None:
+    # the soonest unfinished game in a schedule that starts after `after`, as (start, event)
+    next_time = None
+    next_event = None
+    for event in data.get("events", []):
+        try:
+            if _status(event)["completed"]:
+                continue
+            started = _parse_time(event["date"])
+            if started <= after:
+                continue
+            if next_time is None or started < next_time:
+                # check it can be read now, so a broken game can't win and then fail later
+                _split_sides(event["competitions"][0], team)
+                next_time = started
+                next_event = event
+        except (KeyError, IndexError, ValueError, TypeError) as e:
+            print(f"skipped an event: {type(e).__name__} {e}")
+            continue
+
+    if next_event is None:
+        return None
+    return next_time, next_event
+
+
+def _next_start(sport: str, league: str, team: str) -> datetime | None:
+    # when our team's next game starts, for telling the board how long it can wait.
+    # A game listed in the last half hour still counts: it may not have dropped the puck
+    # yet, and the board should be checking every few seconds, not waiting for next week
+    url = f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/teams/{team}/schedule"
+    data = _cached_json(url, SCHEDULE_CACHE_S)
+    if data is None:
+        return None
+    found = _find_next(data, team, datetime.now(timezone.utc) - PUCK_DROP_GRACE)
+    if found is None:
+        return None
+    return found[0]
 
 
 def _live_game(sport: str, league: str, team: str) -> dict | None:
@@ -240,27 +285,17 @@ def _team_summary(sport: str, league: str, team: str) -> dict | None:
     # nice to have, so a missing one is None rather than losing the whole card
     info = data.get("team", {})
 
-    now = datetime.now(timezone.utc)
+    # a game that's already under way isn't "next"
     next_game = None
-    next_time = None
-    for event in data.get("events", []):
-        try:
-            if _status(event)["completed"]:
-                continue
-            started = _parse_time(event["date"])
-            if started <= now:
-                continue # under way right now, not "next"
-            if next_time is None or started < next_time:
-                us, them = _split_sides(event["competitions"][0], team)
-                next_game = {
-                    "opponent": them["team"]["abbreviation"],
-                    "home": us["homeAway"] == "home",
-                    "start": _local_label(started),
-                }
-                next_time = started
-        except (KeyError, IndexError, ValueError, TypeError) as e:
-            print(f"skipped an event: {type(e).__name__} {e}")
-            continue
+    found = _find_next(data, team, datetime.now(timezone.utc))
+    if found is not None:
+        started, event = found
+        us, them = _split_sides(event["competitions"][0], team)
+        next_game = {
+            "opponent": them["team"]["abbreviation"],
+            "home": us["homeAway"] == "home",
+            "start": _local_label(started),
+        }
 
     return {
         "team": info.get("abbreviation", team.upper()),
@@ -274,7 +309,34 @@ def get_sports() -> dict:
     return {name: _team_summary(**t) for name, t in TEAMS.items()}
 
 
+def get_game() -> dict:
+    # what /game sends: our teams' games that are on or just finished, in TEAMS order (the
+    # board shows the first if two overlap), and when nothing's on, how long until something is
+    games = []
+    for name, t in TEAMS.items():
+        game = _live_game(**t)
+        if game is not None:
+            game["id"] = name  # only this loop knows it's "leafs", _live_game just knows "tor"
+            games.append(game)
+
+    next_in_s = None
+    if not games:
+        now = datetime.now(timezone.utc)
+        for t in TEAMS.values():
+            start = _next_start(**t)
+            if start is None:
+                continue
+            # seconds, so the board doesn't have to deal with dates or time zones.
+            # A start that's just passed comes out negative, and that means "now"
+            wait = max(0, int((start - now).total_seconds()))
+            if next_in_s is None or wait < next_in_s:
+                next_in_s = wait
+
+    return {"games": games, "next_in_s": next_in_s}
+
+
 if __name__ == "__main__":
     # only runs with `python sports.py`, not when main.py imports this
     import json
     print(json.dumps(get_sports(), indent=2))
+    print(json.dumps(get_game(), indent=2))

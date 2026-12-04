@@ -16,6 +16,7 @@ from briefing import BriefingResponse, build_briefing
 from screen import Expression, Scene, clean_for_screen, fit_text, pick_scene
 from spotify import PLAYER_ACTIONS, SpotifyAuthError, now_playing_summary, player
 from art import album_art
+from sports import get_game
 
 # pull the API keys out of .env before anything needs them
 load_dotenv()
@@ -130,6 +131,22 @@ class NowPlaying(BaseModel):
 class PlayerResult(BaseModel):
     ok: bool
     reason: str = ""  # "no_device" when Spotify isn't open anywhere, "refused" when it said no
+
+
+class TeamGame(BaseModel):
+    id: str                       # "leafs" or "saints", the board picks colours and icons from it
+    us: str                       # "TOR"
+    them: str                     # "BOS"
+    home: bool
+    us_score: int
+    them_score: int
+    state: Literal["in", "post"]  # playing, or finished in the last 15 minutes
+    detail: str                   # ESPN's own short status: "12:41 - 2nd", "Final/OT"
+
+
+class GameResponse(BaseModel):
+    games: list[TeamGame]         # empty when nothing's on
+    next_in_s: int | None = None  # nothing on: seconds until the next game. None if unknown
 
 
 class AskResponse(BaseModel):
@@ -289,3 +306,12 @@ def player_command(action: str, x_steve_key: str = Header(default="")) -> Player
 
     print(f"player {action}: {result}")
     return PlayerResult(ok=result == "ok", reason="" if result == "ok" else result)
+
+
+@app.get("/game")
+def game(x_steve_key: str = Header(default="")) -> GameResponse:
+    if not secrets.compare_digest(x_steve_key, steve_key):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    # never raises: ESPN failures come back as no games, so there's no 502 to send
+    return get_game()

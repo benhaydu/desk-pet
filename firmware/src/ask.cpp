@@ -816,6 +816,7 @@ static void fetchGame(const char *delay)
         }
         TeamGame &t = g.games[g.count]; // fill the slot in place, not a copy of it
         snprintf(t.id, sizeof(t.id), "%s", j["id"] | "");
+        snprintf(t.league, sizeof(t.league), "%s", j["league"] | "");
         snprintf(t.us, sizeof(t.us), "%s", j["us"] | "");
         snprintf(t.them, sizeof(t.them), "%s", j["them"] | "");
         t.home = j["home"] | false;

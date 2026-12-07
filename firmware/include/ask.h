@@ -56,6 +56,7 @@ constexpr int MAX_GAMES = 2; // one per team the server follows
 struct TeamGame
 {
     char id[12];     // "leafs" or "saints", picks colours and icons
+    char league[8];  // "nhl" or "nfl", how a jump in the score is read
     char us[8];      // "TOR"
     char them[8];
     bool home;

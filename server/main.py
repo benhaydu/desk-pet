@@ -134,6 +134,7 @@ class PlayerResult(BaseModel):
 
 
 class TeamGame(BaseModel):
+    league: str                   # "nhl" or "nfl", how the board reads a jump in the score
     id: str                       # "leafs" or "saints", the board picks colours and icons from it
     us: str                       # "TOR"
     them: str                     # "BOS"

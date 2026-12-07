@@ -272,6 +272,7 @@ def _live_game(sport: str, league: str, team: str) -> dict | None:
 
             us, them = _split_sides(competition, team)
             return {
+                "league": league,                   # "nhl" or "nfl", how the board reads a jump in the score
                 "us": us["team"]["abbreviation"],
                 "them": them["team"]["abbreviation"],
                 "home": us["homeAway"] == "home",

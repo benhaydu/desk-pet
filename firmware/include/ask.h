@@ -50,6 +50,29 @@ struct NowPlaying
     float bpm;                // the song's tempo, 0 if nobody knows it
 };
 
+constexpr int MAX_GAMES = 2; // one per team the server follows
+
+// one of our teams' games, from our side, from the server's /game
+struct TeamGame
+{
+    char id[12];     // "leafs" or "saints", picks colours and icons
+    char us[8];      // "TOR"
+    char them[8];
+    bool home;
+    int usScore;
+    int themScore;
+    bool live;       // true while it's being played, false for a game that just finished
+    char detail[24]; // ESPN's short status: "12:41 - 2nd", "Final/OT"
+};
+
+struct GameState
+{
+    bool ok;                   // false = the check failed, which isn't the same as "no game"
+    TeamGame games[MAX_GAMES];
+    int count;
+    long nextInS;              // nothing on: seconds until the next game. -1 if unknown
+};
+
 void askStart();
 
 // questions
@@ -66,6 +89,12 @@ void briefingLatest(Briefing &out);
 bool nowPlayingRequest();
 unsigned long nowPlayingVersion();
 void nowPlayingLatest(NowPlaying &out);
+
+// our teams' games, from the server's /game. delayS holds the answer back that many
+// seconds, so a goal shows when the stream shows it
+bool gameRequest(int delayS);
+unsigned long gameVersion();
+void gameLatest(GameState &out);
 
 // controlling Spotify: "play", "pause" or "next". Fire and forget, the next now playing
 // check shows the result

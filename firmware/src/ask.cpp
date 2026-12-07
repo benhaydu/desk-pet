@@ -15,13 +15,14 @@ enum class RequestKind
     Briefing,
     NowPlaying,
     Art,
-    Player
+    Player,
+    Game
 };
 
 struct Question
 {
     RequestKind kind;
-    char text[128]; // the question, the album id for art, or the player action
+    char text[128]; // the question, the album id for art, the player action, or the game delay
 };
 
 static QueueHandle_t askQueue;
@@ -54,6 +55,10 @@ static bool playerOk = false;
 static char playerReason[24] = "";
 static unsigned long playerCount = 0;
 
+// our teams' games, polled every few seconds while one's on
+static GameState lastGame;
+static unsigned long gameCount = 0;
+
 static void askTask(void *param);
 static bool readyToSend();
 static void secure(WiFiClientSecure &client);
@@ -69,6 +74,8 @@ static void fetchArt(const char *artId);
 static void storeArt(const char *artId, bool ok);
 static void sendPlayer(const char *action);
 static void storePlayer(bool ok, const char *reason);
+static void fetchGame(const char *delay);
+static void storeGame(const GameState &g);
 
 void askStart()
 {
@@ -214,6 +221,29 @@ bool artLatest(char *artId, size_t idSize, uint16_t *pixels)
     return ok;
 }
 
+bool gameRequest(int delayS)
+{
+    Question q;
+    q.kind = RequestKind::Game;
+    snprintf(q.text, sizeof(q.text), "%d", delayS);
+    return xQueueSend(askQueue, &q, 0) == pdTRUE;
+}
+
+unsigned long gameVersion()
+{
+    xSemaphoreTake(answerLock, portMAX_DELAY);
+    unsigned long v = gameCount;
+    xSemaphoreGive(answerLock);
+    return v;
+}
+
+void gameLatest(GameState &out)
+{
+    xSemaphoreTake(answerLock, portMAX_DELAY);
+    out = lastGame;
+    xSemaphoreGive(answerLock);
+}
+
 static void askTask(void *param)
 {
     for (;;)
@@ -244,6 +274,10 @@ static void askTask(void *param)
             else if (q.kind == RequestKind::Player)
             {
                 sendPlayer(q.text);
+            }
+            else if (q.kind == RequestKind::Game)
+            {
+                fetchGame(q.text); // no print, it runs every few seconds during a game
             }
         }
     }
@@ -720,4 +754,79 @@ static void fetchBriefing()
 
     Serial.printf("briefing has %d cards\n", b.count);
     storeBriefing(b);
+}
+
+// the only place that writes the shared game state. Failures get stored too (ok false),
+// so loop() always hears back
+static void storeGame(const GameState &g)
+{
+    xSemaphoreTake(answerLock, portMAX_DELAY);
+    lastGame = g;
+    gameCount++;
+    xSemaphoreGive(answerLock);
+}
+
+static void fetchGame(const char *delay)
+{
+    // = {} zeroes everything: ok false, no games, so each failure below can store it as is
+    GameState g = {};
+    g.nextInS = -1;
+
+    if (!readyToSend())
+    {
+        storeGame(g);
+        return;
+    }
+
+    WiFiClientSecure client;
+    HTTPClient http;
+    secure(client);
+    http.begin(client, String(SERVER_URL) + "/game?delay=" + delay);
+    http.addHeader("X-Steve-Key", STEVE_KEY);
+    http.setTimeout(10000); // like now playing: a slow answer is an old answer
+
+    int status = http.GET();
+    if (status != 200)
+    {
+        // 400 means the delay is outside what the server allows (0 to 300)
+        Serial.printf("game check failed, status %d\n", status);
+        printTlsError(client);
+        http.end();
+        storeGame(g);
+        return;
+    }
+
+    String resp = http.getString();
+    http.end();
+
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, resp);
+    if (err)
+    {
+        Serial.printf("game parse failed: %s\n", err.c_str());
+        storeGame(g);
+        return;
+    }
+
+    for (JsonObject j : doc["games"].as<JsonArray>())
+    {
+        if (g.count >= MAX_GAMES)
+        {
+            break; // more teams on the server than room here, the first ones win
+        }
+        TeamGame &t = g.games[g.count]; // fill the slot in place, not a copy of it
+        snprintf(t.id, sizeof(t.id), "%s", j["id"] | "");
+        snprintf(t.us, sizeof(t.us), "%s", j["us"] | "");
+        snprintf(t.them, sizeof(t.them), "%s", j["them"] | "");
+        t.home = j["home"] | false;
+        t.usScore = j["us_score"] | 0;
+        t.themScore = j["them_score"] | 0;
+        t.live = strcmp(j["state"] | "", "in") == 0; // the one place "in" is a string
+        snprintf(t.detail, sizeof(t.detail), "%s", j["detail"] | "");
+        g.count++;
+    }
+    g.nextInS = doc["next_in_s"] | -1L; // null while a game is on, and null means -1 here
+
+    g.ok = true; // only now: everything above worked
+    storeGame(g);
 }

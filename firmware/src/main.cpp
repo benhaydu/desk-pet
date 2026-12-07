@@ -304,6 +304,10 @@ void loop()
     {
       logHeap();
     }
+    else if (strcmp(question, "/game") == 0)
+    {
+      gameRequest(0); // test: what the server says right now, no delay
+    }
     else if (strcmp(question, "/touch") == 0)
     {
       // test only: print the touch wire's readings, /touch again stops it
@@ -600,6 +604,29 @@ void loop()
   {
     seenArt = artVersion();
     musicArtReady();
+  }
+
+  // test print for /game, piece 2 replaces this with the real polling
+  static unsigned long seenGame = 0;
+  if (gameVersion() != seenGame)
+  {
+    seenGame = gameVersion();
+    GameState g;
+    gameLatest(g);
+    if (!g.ok)
+    {
+      Serial.println("game: check failed");
+    }
+    else if (g.count == 0)
+    {
+      Serial.printf("game: nothing on, next in %ld s\n", g.nextInS);
+    }
+    for (int i = 0; i < g.count; i++)
+    {
+      const TeamGame &t = g.games[i];
+      Serial.printf("game: %s %s %d - %d %s, %s (%s)\n", t.id, t.us, t.usScore, t.themScore,
+                    t.them, t.detail, t.live ? "live" : "final");
+    }
   }
 
   // relax back to neutral once, after the hold runs out. The briefing sets its own faces

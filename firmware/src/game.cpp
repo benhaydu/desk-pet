@@ -16,8 +16,10 @@ static const Rect ALL = {0, 0, 320, 240};
 static const int TICKER_Y = 196;
 static const int TICKER_H = 240 - TICKER_Y;
 static const Rect BAND = {0, TICKER_Y, 320, TICKER_H};
-static const unsigned long SLIDE_MS = 250;
-static const unsigned long TICKER_SWAP_MS = 6000; // two games at once take turns
+// it crawls right to left like a TV ticker: in from the right edge when a game starts, and
+// the last of it out to the left when the game's gone
+static const float CRAWL_PX_S = 36;
+static const int CRAWL_GAP = 26; // between one game and the next
 
 // how long each takeover lasts. Goals and touchdowns are the moment, then a scoreboard
 static const unsigned long KICK_MS = 600;       // the puck sliding in, the ball flying
@@ -29,23 +31,24 @@ static const unsigned long FG_KICK_MS = 1500;
 static const unsigned long WIN_MS = 8000;
 static const unsigned long SUMMARY_MS = 8000;
 static const unsigned long DROP_MS = 450;       // the big word dropping in
+static const unsigned long DOOR_MS = 350;       // each takeover opens from the middle and closes back into it
 static const unsigned long PENDING_MAX_MS = 90000; // a celebration that waited longer than this is old news
 
 static const int DEFAULT_DELAY_S = 45;
 static const int MAX_DELAY_S = 300; // the most the server's /game accepts
 
 // colours. The ice and the parade are the two looks, everything else comes from the teams
-static constexpr uint16_t TICKER_BG = rgb565(11, 21, 48);
+static constexpr uint16_t TICKER_LINE = rgb565(40, 48, 64); // a hairline above the crawl, nothing more
 static constexpr uint16_t ICE = rgb565(10, 26, 58);
-static constexpr uint16_t ICE_RED = rgb565(42, 14, 34);    // the pulse while the light spins
+static constexpr uint16_t ICE_HI = rgb565(22, 50, 104);    // the pulse while the light spins
 static constexpr uint16_t LINE_BLUE = rgb565(31, 61, 120);
-static constexpr uint16_t LINE_RED = rgb565(90, 26, 42);
-static constexpr uint16_t BEAM = rgb565(70, 16, 30);
-static constexpr uint16_t LIGHT_RED = rgb565(225, 29, 29);
+static constexpr uint16_t LINE_RED = rgb565(70, 30, 48);
 static constexpr uint16_t LIGHT_BASE = rgb565(68, 68, 68);
 static constexpr uint16_t PUCK = rgb565(17, 17, 17);
 static constexpr uint16_t PUCK_EDGE = rgb565(120, 130, 140);
 static constexpr uint16_t NIGHT = rgb565(7, 20, 54);       // behind the Toronto skyline
+static constexpr uint16_t NOLA_NIGHT = rgb565(20, 12, 38);  // behind the New Orleans one
+static constexpr uint16_t NOLA_CITY = rgb565(82, 48, 132);
 static constexpr uint16_t PURPLE = rgb565(27, 16, 48);
 static constexpr uint16_t PURPLE_HI = rgb565(42, 23, 72);
 static constexpr uint16_t GOLD = rgb565(212, 175, 55);
@@ -58,7 +61,7 @@ static constexpr uint16_t DIM = rgb565(150, 165, 185);
 static constexpr uint16_t NO_COLOUR = rgb565(120, 120, 120);
 static constexpr uint16_t LOGO_DISC = rgb565(236, 240, 245); // what /logo puts behind the logo
 // Steve's own eye colour for the summary, where he isn't in team colours. Match it to eyes.cpp
-static constexpr uint16_t STEVE_EYE = 0x2E6E;
+static constexpr uint16_t STEVE_EYE = rgb565(63, 214, 236);
 
 // spotting goals: what each game looked like in the last answer
 enum class ScoreKind
@@ -124,14 +127,15 @@ static TeamGame missed[MAX_GAMES];
 static int missedCount = 0;
 static bool summaryDue = false;
 
-// the ticker sliding: an offset of TICKER_H is out of sight, 0 is all the way up
-static bool tickerTarget = false;
-static int tickerFrom = TICKER_H;
-static unsigned long tickerMovedAt = 0;
-static bool tickerDirty = false;
-static bool tickerWasVisible = false;
-static int tickerIndex = 0;
-static unsigned long tickerSwapAt = 0;
+// the crawl. It keeps moving while something else has the band, so it carries on from where
+// it would have been rather than restarting
+static GameState crawlGames = {};      // what it's showing: the latest games, or the last ones while it leaves
+static bool crawlOn = false;           // on its way in, crawling, or on its way out
+static bool crawlEnding = false;       // the games are gone, the copies on screen are leaving
+static unsigned long crawlStart = 0;
+static float crawlStopAt = 0;          // how far it had gone when the games went
+static bool crawlHidden = false;       // something else is using the band for now
+static bool crawlWasDrawn = false;
 static Rect extra = {0, 0, 0, 0};
 static bool extraPending = false;
 
@@ -481,7 +485,6 @@ static void logoArrived()
             {
                 logoFailed(l, l.smallTried);
             }
-            tickerDirty = true;
             return;
         }
         logoKey(want, sizeof(want), l, LOGO_BIG);
@@ -543,11 +546,13 @@ static void eyesWide(int y, int w, int h, uint16_t colour, uint16_t bg)
     frame.fillSmoothRoundRect(160 + 28 - w / 2, y, w, h, w * 3 / 10, colour, bg);
 }
 
-static void eyesHappy(int y, uint16_t colour, uint16_t bg)
+// happy arcs: the top of a circle, counted clockwise from 6 o'clock like the headphones.
+// size 1 is the big pair, smaller for the scoreboard
+static void eyesHappy(int y, uint16_t colour, uint16_t bg, float size = 1)
 {
-    // happy arcs: the top of a circle, counted clockwise from 6 o'clock like the headphones
-    frame.drawSmoothArc(130, y + 26, 28, 18, 125, 235, colour, bg, true);
-    frame.drawSmoothArc(190, y + 26, 28, 18, 125, 235, colour, bg, true);
+    int r = 28 * size, ir = 18 * size, gap = 30 * size;
+    frame.drawSmoothArc(160 - gap, y + r, r, ir, 125, 235, colour, bg, true);
+    frame.drawSmoothArc(160 + gap, y + r, r, ir, 125, 235, colour, bg, true);
 }
 
 static void bigWord(const char *word, int y, uint16_t colour)
@@ -591,8 +596,10 @@ static void drawIce(uint16_t bg, bool circle)
 }
 
 // the goal light above the net, beams sweeping round
-static void drawGoalLight(unsigned long since, uint16_t bg)
+// the goal light above the net, in our colour rather than red, beams sweeping round
+static void drawGoalLight(unsigned long since, uint16_t bg, uint16_t colour)
 {
+    uint16_t beam = frame.alphaBlend(55, colour, bg); // faint, so it washes over the ice
     float a = since / 1000.0f * TWO_PI * 0.75f;
     for (int side = 0; side < 2; side++)
     {
@@ -600,10 +607,10 @@ static void drawGoalLight(unsigned long since, uint16_t bg)
         float w = 0.2f;
         frame.fillTriangle(160, 18,
                            160 + cosf(b - w) * 420, 18 + sinf(b - w) * 420,
-                           160 + cosf(b + w) * 420, 18 + sinf(b + w) * 420, BEAM);
+                           160 + cosf(b + w) * 420, 18 + sinf(b + w) * 420, beam);
     }
-    frame.fillSmoothCircle(160, 22, 14, LIGHT_RED, bg);
-    frame.fillRect(145, 23, 30, 14, bg);         // only the dome shows
+    frame.fillSmoothCircle(160, 22, 14, colour, bg);
+    frame.fillRect(145, 23, 30, 14, bg); // only the dome shows
     frame.fillRect(140, 22, 40, 6, LIGHT_BASE);
 }
 
@@ -633,6 +640,7 @@ static void drawUmbrellas(unsigned long e, uint16_t bg, int r, int baseY)
 }
 
 // Toronto along the bottom, rising into place, the CN Tower in the middle
+// Toronto along the bottom, rising into place, the CN Tower in the middle
 static void drawSkyline(unsigned long e, uint16_t colour)
 {
     int base = 240 + (int)(70 * (1 - easeOut(e / 900.0f)));
@@ -646,10 +654,57 @@ static void drawSkyline(unsigned long e, uint16_t colour)
         frame.fillRect(b[0], base - b[2], b[1], b[2], colour);
     }
     // the tower stands well above everything around it, but stays under the words
-    frame.fillRect(155, base - 58, 10, 58, colour);                       // the main shaft
-    frame.fillSmoothRoundRect(148, base - 62, 24, 9, 4, colour, NIGHT);   // the pod
-    frame.fillRect(158, base - 72, 4, 10, colour);                        // the upper shaft
-    frame.fillRect(159, base - 86, 2, 14, colour);                        // the antenna
+    frame.fillRect(155, base - 58, 10, 58, colour);                     // the main shaft
+    frame.fillSmoothRoundRect(148, base - 62, 24, 9, 4, colour, NIGHT); // the pod
+    frame.fillRect(158, base - 72, 4, 10, colour);                      // the upper shaft
+    frame.fillRect(159, base - 86, 2, 14, colour);                      // the antenna
+}
+
+// New Orleans along the bottom the same way, the Superdome in the middle: a wide, low dome
+static void drawNolaSkyline(unsigned long e, uint16_t colour)
+{
+    int base = 240 + (int)(70 * (1 - easeOut(e / 900.0f)));
+    static const int16_t BUILDINGS[][3] = {
+        {0, 22, 26}, {22, 18, 40}, {40, 24, 30}, {64, 16, 52}, {80, 22, 34}, {212, 20, 46},
+        {232, 24, 32}, {256, 16, 58}, {272, 22, 36}, {294, 26, 28}};
+    for (auto &b : BUILDINGS)
+    {
+        frame.fillRect(b[0], base - b[2], b[1], b[2], colour);
+    }
+    frame.fillRect(104, base - 18, 112, 18, colour);   // the drum
+    frame.fillEllipse(160, base - 18, 58, 26, colour); // the roof
+    frame.fillRect(96, base - 6, 128, 6, colour);      // the base it sits on
+}
+
+// fireworks: bursts of sparks that spread, fall a little and fade, one after another
+static void drawFireworks(unsigned long e, uint16_t bg, const uint16_t *colours, int colourCount)
+{
+    // {x, y, when it first goes off}. Kept to the sides and the sky, clear of the words
+    static const int16_t BURSTS[][3] = {
+        {62, 52, 150}, {258, 46, 650}, {40, 158, 1200}, {280, 150, 1700}, {96, 34, 2300}, {226, 30, 2800}};
+    const unsigned long PERIOD = 3300, BURST = 1100;
+    for (int i = 0; i < 6; i++)
+    {
+        if (e < (unsigned long)BURSTS[i][2])
+        {
+            continue;
+        }
+        unsigned long t = (e - BURSTS[i][2]) % PERIOD;
+        if (t >= BURST)
+        {
+            continue;
+        }
+        float k = t / (float)BURST;
+        float r = 34 * easeOut(k);
+        uint16_t c = frame.alphaBlend((uint8_t)(255 * (1 - k * k)), colours[i % colourCount], bg); // bright, then fading fast at the end
+        for (int s = 0; s < 12; s++)
+        {
+            float a = s * TWO_PI / 12;
+            float x = BURSTS[i][0] + cosf(a) * r;
+            float y = BURSTS[i][1] + sinf(a) * r + 12 * k * k; // the sparks drift down as they fade
+            frame.drawSpot(x, y, 2.2f, c, bg);
+        }
+    }
 }
 
 static void scoreLine(char *out, size_t size, const TeamGame &g)
@@ -658,10 +713,11 @@ static void scoreLine(char *out, size_t size, const TeamGame &g)
 }
 
 // after the moment: big logos, the score, the clock, and what happened
+// after the moment: big logos, the score, the clock, and what happened
 static void drawBoard(const TeamGame &g, uint16_t bg, const char *label)
 {
     uint16_t eye = eyeColour(g);
-    eyesWide(14, 26, 34, eye, bg);
+    eyesHappy(14, eye, bg, 0.6f);
     drawLogo(g.league, g.us, g.usColor, 50, 112, LOGO_BIG, bg);
     drawLogo(g.league, g.them, g.themColor, 270, 112, LOGO_BIG, bg);
     char text[24];
@@ -675,8 +731,9 @@ static void drawBoard(const TeamGame &g, uint16_t bg, const char *label)
 
 static void drawGoal(unsigned long e, const TeamGame &g)
 {
-    bool flashing = e >= KICK_MS && e < KICK_MS + FLASH_MS && ((e - KICK_MS) / FLASH_SWAP_MS) % 2 == 1;
-    uint16_t bg = flashing ? ICE_RED : ICE;
+    bool pulsing = e >= KICK_MS && e < KICK_MS + FLASH_MS && ((e - KICK_MS) / FLASH_SWAP_MS) % 2 == 1;
+    uint16_t bg = pulsing ? ICE_HI : ICE; // the ice brightens and settles, in its own blue
+    uint16_t eye = eyeColour(g);
     char name[16], label[32];
     teamName(name, sizeof(name), g.id);
 
@@ -702,8 +759,8 @@ static void drawGoal(unsigned long e, const TeamGame &g)
     }
 
     unsigned long since = e - KICK_MS;
-    drawGoalLight(since, bg);
-    eyesWide(38, 44, 58, eyeColour(g), bg);
+    drawGoalLight(since, bg, eye);
+    eyesHappy(42, eye, bg);
     bigWord("Goal!", dropY(since, 140), TFT_WHITE);
     drawLogo(g.league, g.us, g.usColor, 108, 204, LOGO_SMALL, bg);
     drawLogo(g.league, g.them, g.themColor, 212, 204, LOGO_SMALL, bg);
@@ -742,7 +799,7 @@ static void drawTouchdown(unsigned long e, const TeamGame &g)
         drawBoard(g, bg, label);
         return;
     }
-    eyesWide(18, 40, 54, eyeColour(g), bg);
+    eyesHappy(20, eyeColour(g), bg);
     bigWord("Touchdown!", dropY(e, 108), eyeColour(g));
     scoreLine(text, sizeof(text), g);
     line(text, &FreeSansBold12pt7b, 150, LILAC);
@@ -768,19 +825,21 @@ static void drawFieldGoal(unsigned long e, const TeamGame &g)
     }
     if (e < FG_KICK_MS)
     {
-        // the uprights, and the ball flying up between them, getting smaller as it goes
-        frame.fillRect(124, 96, 72, 5, gold);
-        frame.fillRect(124, 36, 5, 65, gold);
-        frame.fillRect(191, 36, 5, 65, gold);
-        frame.fillRect(158, 96, 5, 44, gold);
+        // the uprights across most of the screen, and the ball flying up between them from the
+        // bottom, getting smaller as it goes
+        frame.fillRect(66, 120, 188, 6, gold); // the crossbar
+        frame.fillRect(66, 12, 6, 114, gold);  // the uprights
+        frame.fillRect(248, 12, 6, 114, gold);
+        frame.fillRect(157, 126, 6, 70, gold); // the post holding it up
+        frame.fillRect(0, 226, 320, 2, LILAC); // the goal line, far below
         float t = e / (float)FG_KICK_MS;
-        int y = 220 - (int)(190 * easeOut(t));
-        int x = 160 + (int)(10 * sinf(t * PI));
-        int w = (int)(14 * (1 - 0.6f * t)) + 2;
+        int y = 236 - (int)(206 * easeOut(t));
+        int x = 160 + (int)(16 * sinf(t * PI));
+        int w = (int)(18 * (1 - 0.65f * t)) + 2;
         frame.fillEllipse(x, y, w, w * 6 / 10, BALL);
         return;
     }
-    eyesWide(18, 40, 54, eyeColour(g), bg);
+    eyesHappy(20, eyeColour(g), bg);
     bigWord("Field goal", dropY(e - FG_KICK_MS, 108), gold);
     scoreLine(text, sizeof(text), g);
     line(text, &FreeSansBold12pt7b, 150, LILAC);
@@ -794,41 +853,45 @@ static void drawWin(unsigned long e, const TeamGame &g)
     snprintf(text, sizeof(text), "Final  %d - %d", g.usScore, g.themScore);
     uint16_t eye = eyeColour(g);
 
+    if (isSaints(g))
+    {
+        // the touchdown is a parade, the win is the city at night: gold and purple fireworks
+        // over New Orleans
+        static const uint16_t SPARKS[] = {GOLD, BEAD_PURPLE, TFT_WHITE};
+        frame.fillRect(0, 0, 320, 240, NOLA_NIGHT);
+        drawFireworks(e, NOLA_NIGHT, SPARKS, 3);
+        eyesHappy(28, eye, NOLA_NIGHT);
+        bigWord(word, dropY(e, 104), eye);
+        line(text, &FreeSansBold12pt7b, 138, LILAC);
+        drawNolaSkyline(e, NOLA_CITY);
+        return;
+    }
     if (isFootball(g))
     {
         uint16_t bg = footballBg(g, false);
         frame.fillRect(0, 0, 320, 240, bg);
-        if (isSaints(g))
-        {
-            drawBeads(e, bg, 36);
-        }
-        eyesHappy(30, eye, bg);
-        bigWord(word, dropY(e, 116), eye);
-        line(text, &FreeSansBold12pt7b, 152, LILAC);
-        if (isSaints(g))
-        {
-            drawUmbrellas(e, bg, 34, 212);
-        }
+        eyesHappy(28, eye, bg);
+        bigWord(word, dropY(e, 104), eye);
+        line(text, &FreeSansBold12pt7b, 138, LILAC);
         return;
     }
 
-    // hockey: the Leafs get Toronto at night, anyone else the ice
-    uint16_t bg = isLeafs(g) ? NIGHT : ICE;
+    // hockey: the Leafs get Toronto at night with white fireworks, anyone else the ice
     if (isLeafs(g))
     {
-        frame.fillRect(0, 0, 320, 240, bg);
+        static const uint16_t SPARKS[] = {TFT_WHITE};
+        frame.fillRect(0, 0, 320, 240, NIGHT);
+        drawFireworks(e, NIGHT, SPARKS, 1);
+        eyesHappy(28, eye, NIGHT);
+        bigWord(word, dropY(e, 104), TFT_WHITE);
+        line(text, &FreeSansBold12pt7b, 138, GREY);
+        drawSkyline(e, rgb565(29, 78, 216));
+        return;
     }
-    else
-    {
-        drawIce(bg, false);
-    }
-    eyesHappy(28, eye, bg);
+    drawIce(ICE, false);
+    eyesHappy(28, eye, ICE);
     bigWord(word, dropY(e, 104), TFT_WHITE);
     line(text, &FreeSansBold12pt7b, 138, GREY);
-    if (isLeafs(g))
-    {
-        drawSkyline(e, rgb565(29, 78, 216));
-    }
 }
 
 static void drawSummary()
@@ -858,67 +921,100 @@ static void drawSummary()
     }
 }
 
-// the ticker
+// the crawl
 
 static const GameState &tickerSource()
 {
     return previewUntil != 0 && millis() < previewUntil ? preview : latest;
 }
 
-static int tickerOffset()
+static float crawlTravelled()
 {
-    float t = (millis() - tickerMovedAt) / (float)SLIDE_MS;
-    int to = tickerTarget ? 0 : TICKER_H;
-    return tickerFrom + (int)((to - tickerFrom) * easeOut(t));
+    return (millis() - crawlStart) * CRAWL_PX_S / 1000.0f;
 }
 
-static bool tickerSliding()
+// one game in the crawl: its logo, the score, their logo, the clock. Draws it at x if draw is
+// true, and either way says how wide it is
+static int crawlItem(const TeamGame &g, int x, bool draw)
 {
-    return millis() - tickerMovedAt < SLIDE_MS;
-}
-
-// up or down. instant: no slide, for when something else is about to paint the band anyway
-static void moveTicker(bool up, bool instant)
-{
-    if (up == tickerTarget)
+    const int mid = TICKER_Y + TICKER_H / 2 + 1;
+    char score[16];
+    snprintf(score, sizeof(score), "%d - %d", g.usScore, g.themScore);
+    frame.setFreeFont(&FreeSansBold12pt7b);
+    int scoreW = frame.textWidth(score);
+    frame.setFreeFont(&FreeSansBold9pt7b);
+    int detailW = frame.textWidth(g.detail);
+    int width = LOGO_SMALL + 8 + scoreW + 8 + LOGO_SMALL + 12 + detailW + CRAWL_GAP;
+    if (!draw || x > 320 || x + width < 0)
     {
-        return;
+        return width;
     }
-    tickerFrom = instant ? (up ? 0 : TICKER_H) : tickerOffset();
-    tickerTarget = up;
-    tickerMovedAt = instant ? millis() - SLIDE_MS : millis();
-    tickerDirty = true;
-}
 
-static void drawTicker()
-{
-    frame.fillRect(BAND.x, BAND.y, BAND.w, BAND.h, TFT_BLACK);
-    int offset = tickerOffset();
-    const GameState &src = tickerSource();
-    if (offset >= TICKER_H || src.count == 0)
-    {
-        return;
-    }
-    const TeamGame &g = src.games[tickerIndex % src.count];
-    int top = TICKER_Y + offset;
-    int mid = top + TICKER_H / 2;
-    frame.fillRect(0, top, 320, TICKER_H, TICKER_BG);
-    frame.fillRect(0, top, 320, 2, isSaints(g) ? GOLD : bright(g.usColor)); // a thin line in our colour
-
-    drawLogo(g.league, g.us, g.usColor, 22, mid, LOGO_SMALL, TICKER_BG);
-    char text[16];
-    snprintf(text, sizeof(text), "%d - %d", g.usScore, g.themScore);
+    drawLogo(g.league, g.us, g.usColor, x + LOGO_SMALL / 2, mid - 1, LOGO_SMALL, TFT_BLACK);
+    x += LOGO_SMALL + 8;
     frame.setFreeFont(&FreeSansBold12pt7b);
     frame.setTextDatum(ML_DATUM);
     frame.setTextColor(TFT_WHITE);
-    frame.drawString(text, 42, mid + 1);
-    int after = 42 + frame.textWidth(text) + 20;
-    drawLogo(g.league, g.them, g.themColor, after, mid, LOGO_SMALL, TICKER_BG);
-
+    frame.drawString(score, x, mid);
+    x += scoreW + 8;
+    drawLogo(g.league, g.them, g.themColor, x + LOGO_SMALL / 2, mid - 1, LOGO_SMALL, TFT_BLACK);
+    x += LOGO_SMALL + 12;
     frame.setFreeFont(&FreeSansBold9pt7b);
-    frame.setTextDatum(MR_DATUM);
+    frame.setTextDatum(ML_DATUM);
     frame.setTextColor(GREY);
-    frame.drawString(g.detail, 310, mid + 1);
+    frame.drawString(g.detail, x, mid);
+    x += detailW + CRAWL_GAP / 2;
+    frame.fillSmoothCircle(x, mid - 1, 2, DIM, TFT_BLACK); // a small dot between games
+    return width;
+}
+
+// all the games once: the piece that repeats along the crawl
+static int crawlPattern(int x, bool draw)
+{
+    int w = 0;
+    for (int i = 0; i < crawlGames.count; i++)
+    {
+        w += crawlItem(crawlGames.games[i], x + w, draw);
+    }
+    return w;
+}
+
+// the last copy that had started coming on when the games went: everything after it never joins
+static int crawlLastCopy(int w)
+{
+    return (int)ceilf(crawlStopAt / w) - 1;
+}
+
+static bool crawlDone()
+{
+    int w = crawlPattern(0, false);
+    return w <= 0 || crawlTravelled() >= 320 + (crawlLastCopy(w) + 1) * (float)w;
+}
+
+static void drawCrawl()
+{
+    frame.fillRect(BAND.x, BAND.y, BAND.w, BAND.h, TFT_BLACK);
+    int w = crawlPattern(0, false);
+    if (!crawlOn || w <= 0)
+    {
+        return;
+    }
+    frame.fillRect(0, TICKER_Y, 320, 1, TICKER_LINE);
+
+    // copy k starts at 320 - travelled + k * w: the first came in from the right edge and each
+    // after it follows on. While leaving, no new copies join the end
+    float t = crawlTravelled();
+    int first = max(0, (int)floorf((t - 320) / w));
+    int last = crawlEnding ? crawlLastCopy(w) : first + 320 / w + 2;
+    for (int k = first; k <= last; k++)
+    {
+        float x = 320 - t + k * (float)w;
+        if (x >= 320)
+        {
+            break;
+        }
+        crawlPattern((int)x, true);
+    }
 }
 
 // the takeovers
@@ -939,7 +1035,6 @@ static void startShow(Show s, const TeamGame &g)
     showing = s;
     showGame = g;
     showStart = millis();
-    moveTicker(false, true); // the takeover covers the band, the ticker slides back up after
     Serial.printf("game: showing %s\n", s == Show::Summary ? "the summary" : g.id);
 }
 
@@ -947,7 +1042,6 @@ static void endShow()
 {
     showing = Show::None;
     clearPending = true; // everything underneath needs drawing again
-    tickerDirty = true;
 }
 
 // a celebration to show as soon as Steve's face is free. A win beats anything waiting
@@ -1048,19 +1142,7 @@ void gameResult(const GameState &g)
         }
     }
 
-    // only redraw the ticker when something on it changed, not every 10 seconds
-    bool changed = g.count != latest.count;
-    for (int i = 0; i < g.count && !changed; i++)
-    {
-        const TeamGame &a = g.games[i], &b = latest.games[i];
-        changed = a.usScore != b.usScore || a.themScore != b.themScore || strcmp(a.detail, b.detail) != 0 ||
-                  strcmp(a.id, b.id) != 0;
-    }
     latest = g;
-    if (changed)
-    {
-        tickerDirty = true;
-    }
 }
 
 void gameSetAside(bool a)
@@ -1122,53 +1204,100 @@ void updateGame()
         }
     }
 
-    // the ticker: up while a game's on screen, out of the way for everything that uses the band
+    // the crawl: on while there's a game, leaving once there isn't. Focus stops it on the spot,
+    // with no crawling out and no wiping: the vine is about to take over that part of the screen
     const GameState &src = tickerSource();
-    bool want = src.count > 0 && !inFocus && showing == Show::None;
-    if (aside && tickerTarget)
+    bool want = src.count > 0;
+    if (inFocus)
     {
-        moveTicker(false, true); // the headline or the briefing paints over it straight away
+        crawlOn = false;
+        crawlWasDrawn = false;
     }
-    else if (!aside)
+    else if (want)
     {
-        moveTicker(want, false);
+        crawlGames = src; // the scores change as it goes, the copies on screen show the new ones
+        if (!crawlOn)
+        {
+            crawlOn = true;
+            crawlStart = now;
+        }
+        crawlEnding = false;
     }
-    if (src.count > 1 && now - tickerSwapAt >= TICKER_SWAP_MS)
+    else if (crawlOn && !crawlEnding)
     {
-        tickerSwapAt = now;
-        tickerIndex++;
-        tickerDirty = true;
+        crawlEnding = true;
+        crawlStopAt = crawlTravelled();
+    }
+    if (crawlOn && crawlEnding && crawlDone())
+    {
+        crawlOn = false;
+    }
+    // out of the way of everything else that uses the band, or the whole screen
+    crawlHidden = aside || showing != Show::None;
+}
+
+
+// the takeover, opening from the middle like a pair of doors and closing back into it at the
+// end. Outside the doors is whatever main drew underneath, so they open from Steve's normal
+// screen and close back onto it
+static void drawShow(unsigned long e)
+{
+    unsigned long len = showLength(showing);
+    float open = 1;
+    if (e < DOOR_MS)
+    {
+        open = easeOut(e / (float)DOOR_MS);
+    }
+    else if (e + DOOR_MS > len)
+    {
+        open = easeOut((len - e) / (float)DOOR_MS);
+    }
+    int w = (int)(320 * open) & ~1; // even, so both doors move the same
+    if (w < 4)
+    {
+        return;
+    }
+    int x = 160 - w / 2;
+
+    frame.setViewport(x, 0, w, 240, false); // false: keep drawing in screen coordinates, just clipped
+    switch (showing)
+    {
+    case Show::Goal: drawGoal(e, showGame); break;
+    case Show::Touchdown: drawTouchdown(e, showGame); break;
+    case Show::FieldGoal: drawFieldGoal(e, showGame); break;
+    case Show::Win: drawWin(e, showGame); break;
+    case Show::Summary: drawSummary(); break;
+    default: break;
+    }
+    frame.resetViewport();
+
+    if (open < 1)
+    {
+        // the doors' edges, in the team's colour
+        uint16_t edge = showing == Show::Summary ? STEVE_EYE : eyeColour(showGame);
+        frame.fillRect(x, 0, 2, 240, edge);
+        frame.fillRect(x + w - 2, 0, 2, 240, edge);
     }
 }
 
 void drawGame(Rect pushed)
 {
-    unsigned long e = millis() - showStart;
-    switch (showing)
+    if (showing != Show::None)
     {
-    case Show::Goal: drawGoal(e, showGame); return;
-    case Show::Touchdown: drawTouchdown(e, showGame); return;
-    case Show::FieldGoal: drawFieldGoal(e, showGame); return;
-    case Show::Win: drawWin(e, showGame); return;
-    case Show::Summary: drawSummary(); return;
-    default: break;
+        drawShow(millis() - showStart);
+        return;
     }
 
-    // the ticker: drawn when it changed, while it slides, or when the main push is about to
-    // cover it with something else. Pushed on its own if the main push doesn't reach it
-    bool visible = tickerOffset() < TICKER_H;
-    bool cleaning = tickerWasVisible && !visible; // just slid out: wipe the band once
-    tickerWasVisible = visible;
+    // the crawl moves every frame, so while it's showing it's drawn every frame. Pushed on its
+    // own if the main push doesn't reach the band. Once it's gone, the band is wiped once
+    bool visible = crawlOn && !crawlHidden;
+    bool cleaning = crawlWasDrawn && !crawlOn;
+    crawlWasDrawn = visible;
     if (!visible && !cleaning)
     {
         return;
     }
-    if (!tickerDirty && !tickerSliding() && !cleaning && !overlaps(pushed, BAND))
-    {
-        return;
-    }
-    drawTicker();
-    tickerDirty = false;
+    drawCrawl();
     if (!contains(pushed, BAND))
     {
         extra = BAND;
@@ -1205,7 +1334,7 @@ bool gameTakeClear(Rect &out)
 
 bool gameTickerUp()
 {
-    return tickerOffset() < TICKER_H;
+    return crawlOn && !crawlHidden;
 }
 
 bool gameBusy()
@@ -1310,8 +1439,7 @@ bool gamePreview(const char *what)
         preview.count = 2;
         preview.games[0] = fakeLeafs(2, 1, true);
         preview.games[1] = fakeSaints(14, 10, true);
-        previewUntil = millis() + 20000;
-        tickerDirty = true;
+        previewUntil = millis() + 30000;
     }
     else
     {

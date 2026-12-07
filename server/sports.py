@@ -44,6 +44,10 @@ _final_seen: dict[str, float] = {}
 # scoreboard and each team's schedule has its own entry
 _responses: dict[str, tuple[float, dict]] = {}
 
+# (league, abbreviation) -> the logo ESPN links to for that team. Filled from the scoreboard,
+# so /logo only ever downloads an address ESPN itself gave us, never one a request made up
+_logo_urls: dict[tuple[str, str], str] = {}
+
 
 def _fetch_json(url: str) -> dict | None:
     # one ESPN request as a dict, None if anything goes wrong
@@ -271,10 +275,16 @@ def _live_game(sport: str, league: str, team: str) -> dict | None:
                     return None  # it's been up long enough
 
             us, them = _split_sides(competition, team)
+            for side in (us, them):
+                _remember_logo(league, side["team"])
             return {
                 "league": league,                   # "nhl" or "nfl", how the board reads a jump in the score
                 "us": us["team"]["abbreviation"],
                 "them": them["team"]["abbreviation"],
+                # ESPN's own team colours as "00205b", "" when it hasn't got one. Nice to have,
+                # so .get: a missing colour shouldn't lose the score
+                "us_color": us["team"].get("color", ""),
+                "them_color": them["team"].get("color", ""),
                 "home": us["homeAway"] == "home",
                 "us_score": _score(us) or 0,
                 "them_score": _score(them) or 0,
@@ -286,6 +296,18 @@ def _live_game(sport: str, league: str, team: str) -> dict | None:
             continue
 
     return None
+
+
+def _remember_logo(league: str, team: dict) -> None:
+    # keep the logo address for /logo, if ESPN sent one
+    url = team.get("logo")
+    if url:
+        _logo_urls[(league.lower(), team["abbreviation"].upper())] = url
+
+
+def logo_url(league: str, abbreviation: str) -> str | None:
+    """The logo address for a team that's been in a /game answer, None for any other."""
+    return _logo_urls.get((league.lower(), abbreviation.upper()))
 
 
 def _team_summary(sport: str, league: str, team: str) -> dict | None:
@@ -382,4 +404,3 @@ if __name__ == "__main__":
     import json
     print(json.dumps(get_sports(), indent=2))
     print(json.dumps(get_game(), indent=2))
-    

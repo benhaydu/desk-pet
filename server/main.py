@@ -15,7 +15,7 @@ from weather import get_weather
 from briefing import BriefingResponse, build_briefing
 from screen import Expression, Scene, clean_for_screen, fit_text, pick_scene
 from spotify import PLAYER_ACTIONS, SpotifyAuthError, now_playing_summary, player
-from art import album_art
+from art import album_art, team_logo
 from sports import get_game, MAX_DELAY_S
 
 # pull the API keys out of .env before anything needs them
@@ -105,6 +105,10 @@ MAX_TOOL_ROUNDS = 3
 ART_MIN_SIZE = 32
 ART_MAX_SIZE = 200
 
+# team logos: the board asks for a small one for the ticker and a big one for the scoreboard
+LOGO_MIN_SIZE = 16
+LOGO_MAX_SIZE = 96
+
 
 class SteveResponse(BaseModel):
     reply: str
@@ -138,6 +142,8 @@ class TeamGame(BaseModel):
     id: str                       # "leafs" or "saints", the board picks colours and icons from it
     us: str                       # "TOR"
     them: str                     # "BOS"
+    us_color: str = ""            # ESPN's team colour, "00205b", "" if it hasn't got one
+    them_color: str = ""
     home: bool
     us_score: int
     them_score: int
@@ -318,3 +324,23 @@ def game(delay: int = 0, x_steve_key: str = Header(default="")) -> GameResponse:
 
     # never raises: ESPN failures come back as no games, so there's no 502 to send
     return get_game()
+
+
+@app.get("/logo/{league}/{abbreviation}")
+def get_logo(league: str, abbreviation: str, size: int = 24, x_steve_key: str = Header(default="")) -> Response:
+    if not secrets.compare_digest(x_steve_key, steve_key):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    if not LOGO_MIN_SIZE <= size <= LOGO_MAX_SIZE:
+        raise HTTPException(status_code=400, detail=f"size has to be {LOGO_MIN_SIZE} to {LOGO_MAX_SIZE}")
+
+    try:
+        data = team_logo(league, abbreviation, size)
+    except httpx.HTTPError as e:
+        print("logo download failed:", e)
+        raise HTTPException(status_code=502, detail="Couldn't get the logo")
+
+    if data is None:
+        raise HTTPException(status_code=404, detail="Unknown team, it has to be in a /game answer first")
+
+    # raw pixels like /art: size * size * 2 bytes, on a light disc the board cuts round
+    return Response(content=data, media_type="application/octet-stream")

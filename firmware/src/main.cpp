@@ -18,6 +18,7 @@
 #include "timer.h"
 #include "timerview.h"
 #include "music.h"
+#include "game.h"
 
 // #define DEBUG_TIMING   // uncomment to print frame timing once a second
 
@@ -38,7 +39,6 @@ const unsigned long GAME_RETRY_MS = 60000;               // a check failed and n
 const unsigned long GAME_UNKNOWN_MS = 60 * 60 * 1000UL;  // no next game known: ESPN trouble on the server, or the off-season
 const long GAME_RECHECK_LEAD_S = 60 * 60;                // check again this long before a start, in case the time moved
 const unsigned long GAME_MAX_WAIT_MS = 24 * 60 * 60 * 1000UL; // longest wait ever: months in ms won't fit in 32 bits
-const int GAME_DELAY_S = 45;                             // hold scores back this long to match the stream. /delay later
 
 const unsigned long HEAP_LOG_MS = 5 * 60 * 1000UL; // how often to log memory while we watch for fragmentation
 
@@ -73,6 +73,7 @@ void setup()
   networkInit();
   askStart();
   musicInit();
+  gameInit();
 
   Serial.println("heap,uptime_min,int_free,int_min,int_big,ps_free,ps_min,ps_big");
   logHeap();
@@ -114,6 +115,7 @@ void loop()
     updateReading();
     updateMusic(); // before the timer view, so when a timer starts the music steps aside first
     updateTimerView();
+    updateGame();
 
     // the face's box, grown to cover the scene while one is showing
     Rect r = faceRegion();
@@ -170,6 +172,16 @@ void loop()
     {
       r = combine(r, leftover);
     }
+    if (gameTakeClear(leftover))
+    {
+      r = combine(r, leftover);
+    }
+
+    // a goal, a win or the focus summary covers everything, so the whole screen goes out
+    if (gameOwnsScreen())
+    {
+      r = {0, 0, 320, 240};
+    }
 
     // right after a mode switch the old face is still on screen, so wipe everything once
     if (faceTakeFullRedraw())
@@ -188,6 +200,7 @@ void loop()
     drawReading();    // the paper he's holding, in front of his eyes
     drawSleep();      // closed eyes and z's at night
     drawSceneFront(); // in front of Steve
+    drawGame(r);      // the score ticker along the bottom, or a celebration over everything
 
 #ifdef DEBUG_TIMING
     unsigned long drawDone = micros();
@@ -200,6 +213,10 @@ void loop()
     // A second small push is much cheaper than one box stretched to cover both
     Rect extra;
     if (musicTakeExtra(extra))
+    {
+      frame.pushSprite(extra.x, extra.y, extra.x, extra.y, extra.w, extra.h);
+    }
+    if (gameTakeExtra(extra))
     {
       frame.pushSprite(extra.x, extra.y, extra.x, extra.y, extra.w, extra.h);
     }
@@ -251,7 +268,7 @@ void loop()
 
   // busy with that or a timer: the morning keeps the paper down, and at night he stays up
   // (or wakes up) for it
-  bool steveBusy = answering || timerViewBusy();
+  bool steveBusy = answering || timerViewBusy() || gameBusy();
   updateMorning(steveBusy);
   updateSleep(steveBusy);
 
@@ -259,6 +276,7 @@ void loop()
   // Not for the timer itself, or it would hide itself
   timerViewSetAside(answering || readingActive() || !sleepFaceFree());
   musicSetAside(answering || readingActive() || !sleepFaceFree());
+  gameSetAside(answering || readingActive() || !sleepFaceFree());
 
   // at night his face is busy waking up first, so the thinking waits for it
   if (wantThinking && sleepFaceFree())
@@ -269,11 +287,11 @@ void loop()
     thinkingSince = millis();
   }
 
-  // a tap: wakes him a little at night, puts away a timer's ending (or starts the break),
+  // a tap: wakes him a little at night, cuts a celebration short, puts away a timer's ending (or starts the break),
   // pauses, plays or skips the music, skips a card during the briefing, or starts the briefing
   // while he's reading the paper.
   // && stops at the first false, so each one only runs if the ones before didn't use the tap
-  if (touchTakePress() && !sleepTap() && !timerViewTap() && !musicTap())
+  if (touchTakePress() && !sleepTap() && !gameTap() && !timerViewTap() && !musicTap())
   {
     if (playerActive())
     {
@@ -325,6 +343,37 @@ void loop()
     else if (strcmp(question, "/game") == 0)
     {
       gameWaitMs = 0; // check now, through the normal path below
+    }
+    else if (strncmp(question, "/delay", 6) == 0 && (question[6] == '\0' || question[6] == ' '))
+    {
+      // "/delay" says what it is, "/delay 60" changes it. Saved, so it's still set after a reboot
+      char *end = nullptr;
+      long s = question[6] == ' ' ? strtol(question + 7, &end, 10) : -1;
+      if (question[6] == ' ' && (end == question + 7 || *end != '\0' || s < 0 || s > 300))
+      {
+        Serial.println("Please enter a whole number of seconds from 0 to 300");
+      }
+      else
+      {
+        if (question[6] == ' ')
+        {
+          gameSetDelay(s);
+          gameWaitMs = 0; // check again now, with the new delay
+        }
+        Serial.printf("scores are held back %d s\n", gameDelay());
+      }
+    }
+    else if (strncmp(question, "/preview ", 9) == 0)
+    {
+      // test only: /preview goal, td, fg, win, saintswin, summary or ticker
+      if (!gamePreview(question + 9))
+      {
+        Serial.println("try goal, td, fg, win, saintswin, summary or ticker");
+      }
+    }
+    else if (strcmp(question, "/gametest") == 0)
+    {
+      gameSelfTest();
     }
     else if (strcmp(question, "/waits") == 0)
     {
@@ -680,28 +729,24 @@ void loop()
       gameOn = g.count > 0;
       gameExpected = gameOn || g.nextInS >= 0;
     }
+    gameResult(g); // goals, the ticker and the celebrations. It prints what happened itself
 
+    // during a game this comes every 10 s, so only the quiet times get a line
     if (!g.ok)
     {
       Serial.println("game: check failed");
     }
     else if (g.count == 0)
     {
-      Serial.printf("game: nothing on, next in %ld s\n", g.nextInS);
+      Serial.printf("game: nothing on, next in %ld s, next check in %lu s%s\n", g.nextInS, gameWaitMs / 1000,
+                    gameExpected ? " (expected)" : "");
     }
-    for (int i = 0; i < g.count; i++)
-    {
-      const TeamGame &t = g.games[i];
-      Serial.printf("game: %s %s %d - %d %s, %s (%s)\n", t.id, t.us, t.usScore, t.themScore,
-                    t.them, t.detail, t.live ? "live" : "final");
-    }
-    Serial.printf("game: next check in %lu s%s\n", gameWaitMs / 1000, gameExpected ? " (expected)" : "");
   }
 
   // send a check when the last answer's wait is up. In the dark only for a known game,
   // otherwise a retry loop at 2 am would keep waking Render for nobody
   if (!gameWaiting && millis() - gameWaitFrom >= gameWaitMs && isOnline() &&
-      (!sleepScreenDark() || gameExpected) && gameRequest(GAME_DELAY_S))
+      (!sleepScreenDark() || gameExpected) && gameRequest(gameDelay()))
   {
     gameWaiting = true;
   }

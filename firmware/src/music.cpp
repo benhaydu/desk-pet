@@ -4,6 +4,7 @@
 #include "colors.h"
 #include "eyes.h"
 #include "music.h"
+#include "game.h"
 #include "timer.h"
 #include "timerview.h"
 
@@ -100,6 +101,8 @@ static int pushedBarPx = -1;
 static long pushedSecond = -1;
 static Rect extra = {0, 0, 0, 0};
 static bool extraPending = false;
+
+static bool tickerWas = false;         // the game ticker had the bottom band last frame
 
 static bool nudgeMine = false;
 static bool gazeMine = false;
@@ -438,6 +441,13 @@ void updateMusic()
     }
     wasBlocked = blocked;
 
+    // the game ticker borrows the progress bar's band. When it goes, the bar comes back
+    if (gameTickerUp() != tickerWas)
+    {
+        tickerWas = gameTickerUp();
+        barDirty = true;
+    }
+
     // up while it plays (and for a few seconds after, between songs), or while a song sits paused
     bool recent = heardPlaying && now - lastPlayingAt < HIDE_AFTER_MS;
     bool pausedUp = song.paused && pausedHere && now - pausedSince < PAUSED_KEEP_MS;
@@ -742,7 +752,10 @@ void drawMusic(Rect pushed)
     }
     drawPart(ART_BOX, artDirty, drawArt, pushed);
     drawPart(TEXT_BOX, textDirty, drawText, pushed);
-    drawPart(BAR_BOX, barDirty, drawBar, pushed);
+    if (!gameTickerUp())
+    {
+        drawPart(BAR_BOX, barDirty, drawBar, pushed); // under the game ticker while a game's on
+    }
 }
 
 bool musicActive()

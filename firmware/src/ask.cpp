@@ -2,6 +2,7 @@
 #include "net.h"
 #include "secrets.h"
 #include "root_certs.h"
+#include "colors.h"
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <WiFiClientSecure.h>
@@ -16,13 +17,14 @@ enum class RequestKind
     NowPlaying,
     Art,
     Player,
-    Game
+    Game,
+    Logo
 };
 
 struct Question
 {
     RequestKind kind;
-    char text[128]; // the question, the album id for art, the player action, or the game delay
+    char text[128]; // the question, the album id for art, the player action, the game delay, or "nhl/TOR/24" for a logo
 };
 
 static QueueHandle_t askQueue;
@@ -59,6 +61,15 @@ static unsigned long playerCount = 0;
 static GameState lastGame;
 static unsigned long gameCount = 0;
 
+// team logos, the same two-buffer idea as the album art. Sized for the big one, a small one
+// just uses the start of it
+static uint16_t *logoDownload = nullptr;
+static uint16_t *logoShared = nullptr;
+static char logoSharedKey[24] = "";
+static bool logoOk = false;
+static int logoSharedSize = 0;
+static unsigned long logoCount = 0;
+
 static void askTask(void *param);
 static bool readyToSend();
 static void secure(WiFiClientSecure &client);
@@ -76,6 +87,9 @@ static void sendPlayer(const char *action);
 static void storePlayer(bool ok, const char *reason);
 static void fetchGame(const char *delay);
 static void storeGame(const GameState &g);
+static void fetchLogo(const char *key);
+static void storeLogo(const char *key, int size, bool ok);
+static uint16_t colorFromHex(const char *hex);
 
 void askStart()
 {
@@ -92,6 +106,8 @@ void askStart()
     {
         Serial.println("no memory for album art, covers won't download");
     }
+    logoDownload = (uint16_t *)ps_malloc(LOGO_MAX_BYTES);
+    logoShared = (uint16_t *)ps_malloc(LOGO_MAX_BYTES);
 
     xTaskCreatePinnedToCore(askTask, "ask", 8192, nullptr, 1, nullptr, 0);
 }
@@ -244,6 +260,37 @@ void gameLatest(GameState &out)
     xSemaphoreGive(answerLock);
 }
 
+bool logoRequest(const char *league, const char *abbr, int size)
+{
+    Question q;
+    q.kind = RequestKind::Logo;
+    snprintf(q.text, sizeof(q.text), "%s/%s/%d", league, abbr, size);
+    return xQueueSend(askQueue, &q, 0) == pdTRUE;
+}
+
+unsigned long logoVersion()
+{
+    xSemaphoreTake(answerLock, portMAX_DELAY);
+    unsigned long v = logoCount;
+    xSemaphoreGive(answerLock);
+    return v;
+}
+
+bool logoLatest(char *key, size_t keySize, uint16_t *pixels, int size)
+{
+    xSemaphoreTake(answerLock, portMAX_DELAY);
+    snprintf(key, keySize, "%s", logoSharedKey);
+    // the size check matters: copying a big logo into a small logo's buffer would write
+    // past the end of it
+    bool ok = logoOk && logoSharedSize == size;
+    if (ok && pixels != nullptr)
+    {
+        memcpy(pixels, logoShared, size * size * sizeof(uint16_t));
+    }
+    xSemaphoreGive(answerLock);
+    return ok;
+}
+
 static void askTask(void *param)
 {
     for (;;)
@@ -278,6 +325,10 @@ static void askTask(void *param)
             else if (q.kind == RequestKind::Game)
             {
                 fetchGame(q.text); // no print, it runs every few seconds during a game
+            }
+            else if (q.kind == RequestKind::Logo)
+            {
+                fetchLogo(q.text);
             }
         }
     }
@@ -819,6 +870,8 @@ static void fetchGame(const char *delay)
         snprintf(t.league, sizeof(t.league), "%s", j["league"] | "");
         snprintf(t.us, sizeof(t.us), "%s", j["us"] | "");
         snprintf(t.them, sizeof(t.them), "%s", j["them"] | "");
+        t.usColor = colorFromHex(j["us_color"] | "");
+        t.themColor = colorFromHex(j["them_color"] | "");
         t.home = j["home"] | false;
         t.usScore = j["us_score"] | 0;
         t.themScore = j["them_score"] | 0;
@@ -830,4 +883,92 @@ static void fetchGame(const char *delay)
 
     g.ok = true; // only now: everything above worked
     storeGame(g);
+}
+
+// "00205b" to the screen's 16-bit colour, 0 for anything that isn't six hex digits
+static uint16_t colorFromHex(const char *hex)
+{
+    if (strlen(hex) != 6)
+    {
+        return 0;
+    }
+    char *end;
+    unsigned long v = strtoul(hex, &end, 16);
+    if (*end != '\0')
+    {
+        return 0;
+    }
+    uint16_t c = rgb565((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+    return c == 0 ? 1 : c; // a real black team colour mustn't read as "none": 1 is too dark to tell apart
+}
+
+// the only place that writes the shared logo. Failures get stored too, so the game view hears back
+static void storeLogo(const char *key, int size, bool ok)
+{
+    xSemaphoreTake(answerLock, portMAX_DELAY);
+    if (ok)
+    {
+        memcpy(logoShared, logoDownload, size * size * sizeof(uint16_t));
+    }
+    snprintf(logoSharedKey, sizeof(logoSharedKey), "%s", key);
+    logoSharedSize = size;
+    logoOk = ok;
+    logoCount++;
+    xSemaphoreGive(answerLock);
+}
+
+// key is "nhl/TOR/24": the league, the team and the size, which is also how the game view
+// tells its logos apart when they come back
+static void fetchLogo(const char *key)
+{
+    char league[8], abbr[8];
+    int size = 0;
+    if (sscanf(key, "%7[^/]/%7[^/]/%d", league, abbr, &size) != 3 || size <= 0 || size > LOGO_BIG)
+    {
+        storeLogo(key, 0, false);
+        return;
+    }
+    if (logoDownload == nullptr || !readyToSend())
+    {
+        storeLogo(key, size, false);
+        return;
+    }
+
+    WiFiClientSecure client;
+    HTTPClient http;
+    secure(client);
+    http.begin(client, String(SERVER_URL) + "/logo/" + league + "/" + abbr + "?size=" + String(size));
+    http.addHeader("X-Steve-Key", STEVE_KEY);
+    http.setTimeout(10000);
+
+    unsigned long getStart = millis();
+    int status = http.GET();
+    size_t want = size * size * sizeof(uint16_t);
+    if (status != 200 || http.getSize() != (int)want)
+    {
+        Serial.printf("logo %s failed, status %d\n", key, status);
+        if (status < 0)
+        {
+            printTlsError(client);
+        }
+        http.end();
+        storeLogo(key, size, false);
+        return;
+    }
+
+    // straight into the buffer, like the album art
+    auto *stream = http.getStreamPtr();
+    uint8_t *into = (uint8_t *)logoDownload;
+    size_t got = 0;
+    while (got < want && millis() - getStart < 15000)
+    {
+        size_t n = stream->readBytes(into + got, want - got);
+        got += n;
+        if (n == 0 && !http.connected())
+        {
+            break;
+        }
+    }
+    http.end();
+    storeLogo(key, size, got == want);
 }

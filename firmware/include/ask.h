@@ -59,6 +59,8 @@ struct TeamGame
     char league[8];  // "nhl" or "nfl", how a jump in the score is read
     char us[8];      // "TOR"
     char them[8];
+    uint16_t usColor;   // ESPN's team colours, ready for the screen. 0 if it didn't send one
+    uint16_t themColor;
     bool home;
     int usScore;
     int themScore;
@@ -112,3 +114,15 @@ unsigned long artVersion();         // goes up when a download finishes, even a 
 // copies the last download out: its album id, and the pixels if it worked (pixels must hold
 // ART_SIZE * ART_SIZE). False if that download failed
 bool artLatest(char *artId, size_t idSize, uint16_t *pixels);
+
+// team logos from the server's /logo: square, raw RGB565 on a light disc that the board cuts
+// round. A small one for the ticker and a big one for the scoreboard
+constexpr int LOGO_SMALL = 24;
+constexpr int LOGO_BIG = 64;
+constexpr size_t LOGO_MAX_BYTES = LOGO_BIG * LOGO_BIG * sizeof(uint16_t);
+
+bool logoRequest(const char *league, const char *abbr, int size); // download it in the background
+unsigned long logoVersion();                                     // goes up when a download finishes, even a failed one
+// copies the last download out: which logo it was ("nhl/TOR/24"), and its pixels if it worked
+// and is the size asked for. pixels must hold size * size. False if it failed or isn't that size
+bool logoLatest(char *key, size_t keySize, uint16_t *pixels, int size);

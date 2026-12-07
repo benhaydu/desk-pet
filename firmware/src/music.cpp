@@ -247,6 +247,7 @@ void musicResult(const NowPlaying &n)
     if (strcmp(n.artId, song.artId) != 0)
     {
         artOk = false; // the old cover is for another album, show the placeholder until this one arrives
+        artAsked[0] = '\0';  // and ask for this one, even if it's an album we asked for before
         accent = NO_ACCENT;
         artDirty = true;
         textDirty = true;
@@ -272,12 +273,6 @@ void musicResult(const NowPlaying &n)
         heardPlaying = true;
     }
 
-    // a new album: ask for its cover. If the queue is full, artAsked stays the same and the
-    // next result tries again
-    if (artPixels != nullptr && n.artId[0] != '\0' && strcmp(n.artId, artAsked) != 0 && artRequest(n.artId))
-    {
-        snprintf(artAsked, sizeof(artAsked), "%s", n.artId);
-    }
 }
 
 void musicArtReady()
@@ -440,6 +435,14 @@ void updateMusic()
         unblockedAt = now;
     }
     wasBlocked = blocked;
+    // ask for the cover only once it can be seen. Songs that come and go during a timer or an
+    // answer don't each fetch one, just the song that's on when it's over. If the queue is
+    // full, artAsked doesn't change and the next frame tries again
+    if (!blocked && artPixels != nullptr && song.artId[0] != '\0' && strcmp(song.artId, artAsked) != 0 &&
+        artRequest(song.artId))
+    {
+        snprintf(artAsked, sizeof(artAsked), "%s", song.artId);
+    }
 
     // the game ticker borrows the progress bar's band. When it goes, the bar comes back
     if (gameTickerUp() != tickerWas)

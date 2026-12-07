@@ -32,6 +32,14 @@ const long MAX_TIMER_MINUTES = 180;
 const unsigned long NOW_PLAYING_POLL_MS = 5000; // how often to ask the server what's playing
 const unsigned long AFTER_COMMAND_MS = 1000;    // after a pause, play or skip, check again this soon
 
+// when to check /game again. Each answer decides the next wait, see gameWaitAfter
+const unsigned long GAME_POLL_MS = 10000;                // a game is on: the server's cache is 10 s, faster gains nothing
+const unsigned long GAME_RETRY_MS = 60000;               // a check failed and no game was on: Render waking up, Wi-Fi blinking
+const unsigned long GAME_UNKNOWN_MS = 60 * 60 * 1000UL;  // no next game known: ESPN trouble on the server, or the off-season
+const long GAME_RECHECK_LEAD_S = 60 * 60;                // check again this long before a start, in case the time moved
+const unsigned long GAME_MAX_WAIT_MS = 24 * 60 * 60 * 1000UL; // longest wait ever: months in ms won't fit in 32 bits
+const int GAME_DELAY_S = 45;                             // hold scores back this long to match the stream. /delay later
+
 const unsigned long HEAP_LOG_MS = 5 * 60 * 1000UL; // how often to log memory while we watch for fragmentation
 
 // not static, the drawing modules (eyes, headline, scene, panel, reading, sleep, timerview, vine, music) use it through extern
@@ -43,6 +51,7 @@ unsigned long lastFrameTime = 0;
 
 static Rect combine(Rect a, Rect b);
 static long parseMinutes(const char *text);
+static unsigned long gameWaitAfter(const GameState &g, bool gameWasOn);
 static void logHeap();
 
 void setup()
@@ -81,6 +90,15 @@ void loop()
   static bool askingMinutes = false; // waiting for the number after /timer or /focus
   static TimerKind askingFor = TimerKind::Plain;
   static unsigned long askedAt = 0;
+
+  // checking /game. Unlike now playing there's no fixed interval: each answer decides when
+  // the next check is, see gameWaitAfter. Up here so the /game command can reach them
+  static bool gameWaiting = false;       // a check is out and hasn't come back yet
+  static unsigned long gameWaitFrom = 0; // when the last answer arrived, the wait counts from here
+  static unsigned long gameWaitMs = 0;   // how long after that to check again. 0 at boot: straight away
+  static bool gameOn = false;            // the last answer that worked had a game in it
+  static bool gameExpected = false;      // the next check is for a known game, so it may run in the dark
+  static unsigned long seenGame = 0;
 
   // nothing to draw while the screen is dark, so the chip gets to rest too
   if (!sleepScreenDark() && millis() - lastFrameTime >= FRAME_INTERVAL_MS)
@@ -306,7 +324,43 @@ void loop()
     }
     else if (strcmp(question, "/game") == 0)
     {
-      gameRequest(0); // test: what the server says right now, no delay
+      gameWaitMs = 0; // check now, through the normal path below
+    }
+    else if (strcmp(question, "/waits") == 0)
+    {
+      // test only: gameWaitAfter's ten cases, worth running again after changing it
+      GameState g = {};
+      g.ok = true;
+      g.count = 1;
+      Serial.printf("1: %lu (want 10000)\n", gameWaitAfter(g, false));
+
+      g = {};
+      g.ok = true;
+      g.nextInS = 251349;
+      Serial.printf("2: %lu (want 86400000)\n", gameWaitAfter(g, false));
+
+      g.nextInS = 1800;
+      Serial.printf("3: %lu (want 1800000)\n", gameWaitAfter(g, false));
+
+      g.nextInS = 0;
+      Serial.printf("4: %lu (want 10000)\n", gameWaitAfter(g, false));
+
+      g.nextInS = 5;
+      Serial.printf("5: %lu (want 10000)\n", gameWaitAfter(g, false));
+
+      g.nextInS = -1;
+      Serial.printf("6: %lu (want 3600000)\n", gameWaitAfter(g, false));
+
+      g = {}; // ok is false: a failed check
+      Serial.printf("7: %lu (want 10000)\n", gameWaitAfter(g, true));
+      Serial.printf("8: %lu (want 60000)\n", gameWaitAfter(g, false));
+
+      g.ok = true;
+      g.nextInS = 7776000;
+      Serial.printf("9: %lu (want 86400000)\n", gameWaitAfter(g, false));
+
+      g.nextInS = 3600;
+      Serial.printf("10: %lu (want 3600000)\n", gameWaitAfter(g, false));
     }
     else if (strcmp(question, "/touch") == 0)
     {
@@ -606,13 +660,27 @@ void loop()
     musicArtReady();
   }
 
-  // test print for /game, piece 2 replaces this with the real polling
-  static unsigned long seenGame = 0;
+  // a /game answer came back: decide when to check next (the variables are at the top of loop)
   if (gameVersion() != seenGame)
   {
     seenGame = gameVersion();
+    gameWaiting = false; // it's back, so another check may go out
+
     GameState g;
     gameLatest(g);
+
+    // the old gameOn on purpose: a failed check mid-game retries fast
+    gameWaitMs = gameWaitAfter(g, gameOn);
+    gameWaitFrom = millis();
+
+    // a failed check says nothing about whether the game ended, so only a good answer
+    // changes what we believe. Otherwise one blip mid-game could stop the checks till morning
+    if (g.ok)
+    {
+      gameOn = g.count > 0;
+      gameExpected = gameOn || g.nextInS >= 0;
+    }
+
     if (!g.ok)
     {
       Serial.println("game: check failed");
@@ -627,6 +695,15 @@ void loop()
       Serial.printf("game: %s %s %d - %d %s, %s (%s)\n", t.id, t.us, t.usScore, t.themScore,
                     t.them, t.detail, t.live ? "live" : "final");
     }
+    Serial.printf("game: next check in %lu s%s\n", gameWaitMs / 1000, gameExpected ? " (expected)" : "");
+  }
+
+  // send a check when the last answer's wait is up. In the dark only for a known game,
+  // otherwise a retry loop at 2 am would keep waking Render for nobody
+  if (!gameWaiting && millis() - gameWaitFrom >= gameWaitMs && isOnline() &&
+      (!sleepScreenDark() || gameExpected) && gameRequest(GAME_DELAY_S))
+  {
+    gameWaiting = true;
   }
 
   // relax back to neutral once, after the hold runs out. The briefing sets its own faces
@@ -674,6 +751,46 @@ static long parseMinutes(const char *text)
     return -1;
   }
   return n;
+}
+
+static unsigned long gameWaitAfter(const GameState &g, bool gameWasOn)
+{
+  if (!g.ok)
+  {
+    // mid-game a failed check is worth retrying fast, otherwise give Render a minute
+    return gameWasOn ? GAME_POLL_MS : GAME_RETRY_MS;
+  }
+  if (g.count > 0)
+  {
+    return GAME_POLL_MS;
+  }
+  if (g.nextInS < 0)
+  {
+    return GAME_UNKNOWN_MS;
+  }
+
+  // a game's coming: work in seconds, where it can't overflow, and convert once at the end
+  long waitS;
+  if (g.nextInS > GAME_RECHECK_LEAD_S)
+  {
+    waitS = g.nextInS - GAME_RECHECK_LEAD_S; // check again an hour before, in case it moved
+  }
+  else
+  {
+    waitS = g.nextInS; // within the hour: at the start
+  }
+
+  const long minS = GAME_POLL_MS / 1000;     // 0 means "any moment", which still isn't a busy loop
+  const long maxS = GAME_MAX_WAIT_MS / 1000; // months away won't fit in 32-bit milliseconds
+  if (waitS < minS)
+  {
+    waitS = minS;
+  }
+  if (waitS > maxS)
+  {
+    waitS = maxS;
+  }
+  return (unsigned long)waitS * 1000UL;
 }
 
 // one CSV line of memory numbers, for both pools. "min" is the lowest free has been since boot,

@@ -20,7 +20,6 @@
 #include "music.h"
 #include "game.h"
 
-// #define DEBUG_TIMING   // uncomment to print frame timing once a second
 
 const int FRAME_INTERVAL_MS = 33;
 const int MOOD_HOLD_MS = 8000;           // a bit longer than the longest headline (7 s)
@@ -48,11 +47,15 @@ TFT_eSprite frame = TFT_eSprite(&tft);
 
 unsigned long lastFrameTime = 0;
 
+// /timing: a line a second about how the frames are doing, for measuring what a screen costs
+static bool timingOn = false;
+
 
 static Rect combine(Rect a, Rect b);
 static long parseMinutes(const char *text);
 static unsigned long gameWaitAfter(const GameState &g, bool gameWasOn);
 static void logHeap();
+static void recordFrame(unsigned long drawUs, unsigned long pushUs, unsigned long totalUs, unsigned long bytes);
 
 void setup()
 {
@@ -106,9 +109,7 @@ void loop()
   {
     lastFrameTime = millis();
 
-#ifdef DEBUG_TIMING
     unsigned long frameStart = micros();
-#endif
 
     updateEyes();
     updateScene();
@@ -202,12 +203,11 @@ void loop()
     drawSceneFront(); // in front of Steve
     drawGame(r);      // the score ticker along the bottom, or a celebration over everything
 
-#ifdef DEBUG_TIMING
     unsigned long drawDone = micros();
-#endif
 
     // only push the part of the screen that's in use
     frame.pushSprite(r.x, r.y, r.x, r.y, r.w, r.h);
+    unsigned long pixels = (unsigned long)r.w * r.h;
 
     // a part of the song card that changed outside that box (the progress bar, mostly).
     // A second small push is much cheaper than one box stretched to cover both
@@ -215,11 +215,14 @@ void loop()
     if (musicTakeExtra(extra))
     {
       frame.pushSprite(extra.x, extra.y, extra.x, extra.y, extra.w, extra.h);
+      pixels += (unsigned long)extra.w * extra.h;
     }
     if (gameTakeExtra(extra))
     {
       frame.pushSprite(extra.x, extra.y, extra.x, extra.y, extra.w, extra.h);
+      pixels += (unsigned long)extra.w * extra.h;
     }
+    unsigned long pushDone = micros();
 
     // after the face push, so a full-screen clear can never wipe fresh text
     updateHeadline();
@@ -227,20 +230,12 @@ void loop()
     updatePanel();
     drawPanel();
 
-#ifdef DEBUG_TIMING
-    unsigned long pushDone = micros();
-
-    static int frameCount = 0;
-    frameCount++;
-    if (frameCount >= 30)
+    if (timingOn)
     {
-      frameCount = 0;
-      Serial.printf("draw: %lu us  push: %lu us  total: %lu us\n",
-                    drawDone - frameStart,
-                    pushDone - drawDone,
-                    pushDone - frameStart);
+      // the headline and the briefing draw and push themselves after the main push, so they
+      // only show up in the total
+      recordFrame(drawDone - frameStart, pushDone - drawDone, micros() - frameStart, pixels * 2);
     }
-#endif
   }
 
   updateNetwork();
@@ -339,6 +334,14 @@ void loop()
     else if (strcmp(question, "/heap") == 0)
     {
       logHeap();
+    }
+    else if (strcmp(question, "/timing") == 0)
+    {
+      // test only: a line a second about the frames, /timing again stops it
+      timingOn = !timingOn;
+      setup_t s; tft.getSetup(s);
+      Serial.printf("spi %d MHz\n", s.tft_spi_freq / 10);
+      Serial.println(timingOn ? "timing on: fps, average draw and push, slowest frame, data pushed" : "timing off");
     }
     else if (strcmp(question, "/game") == 0)
     {
@@ -850,4 +853,32 @@ static void logHeap()
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                 heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
                 heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+}
+
+// adds one frame to this second's numbers, and prints them once the second's up.
+// The average says what a screen usually costs, the slowest frame is where a stutter shows
+static void recordFrame(unsigned long drawUs, unsigned long pushUs, unsigned long totalUs, unsigned long bytes)
+{
+  static unsigned long since = 0;
+  static unsigned long frames = 0, drawSum = 0, pushSum = 0, worst = 0, byteSum = 0;
+  frames++;
+  drawSum += drawUs;
+  pushSum += pushUs;
+  byteSum += bytes;
+  worst = max(worst, totalUs);
+
+  unsigned long now = millis();
+  if (now - since < 1000)
+  {
+    return;
+  }
+  float seconds = (now - since) / 1000.0f;
+  if (since != 0) // the first one only marks the start
+  {
+    Serial.printf("fps %.0f  draw %.1f ms  push %.1f ms  slowest %.1f ms  pushed %lu KB/s\n",
+                  frames / seconds, drawSum / 1000.0f / frames, pushSum / 1000.0f / frames,
+                  worst / 1000.0f, (unsigned long)(byteSum / 1024 / seconds));
+  }
+  since = now;
+  frames = drawSum = pushSum = worst = byteSum = 0;
 }

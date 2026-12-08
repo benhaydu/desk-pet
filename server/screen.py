@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from typing import Literal
 
 # has to match the presets in the firmware exactly
@@ -26,6 +27,18 @@ SCREEN_REPLACEMENTS = {
     "—": "-",    # em dash
     "–": "-",    # en dash
     "…": "...",  # ellipsis
+    "⁄": "/",    # fraction slash, what ½ turns into
+    # letters that are their own letter rather than one with an accent on top, so folding
+    # (below) leaves them alone. Swapped for what an English reader would type instead
+    "ø": "o", "Ø": "O",
+    "æ": "ae", "Æ": "AE",
+    "œ": "oe", "Œ": "OE",
+    "ß": "ss",
+    "ł": "l", "Ł": "L",
+    "đ": "d", "Đ": "D",
+    "ð": "d", "Ð": "D",
+    "þ": "th", "Þ": "Th",
+    "ı": "i",
 }
 
 HEADLINE_MAX = 30
@@ -44,14 +57,21 @@ def clean_for_screen(s: str) -> str:
     # links are useless on the screen and would break the word wrapping
     s = re.sub(r"https?://\S+|www\.\S+", "", s)
 
-    # fix fancy punctuation first, so it gets swapped rather than deleted below
+    # accents come off rather than taking the letter with them: "Beyoncé" becomes "Beyonce",
+    # not "Beyonc". NFKD splits é into e plus a separate accent mark, which then gets dropped.
+    # It also spells out things like ½ and ﬁ, which is why it goes before the swaps below
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(c for c in s if not unicodedata.combining(c))
+
+    # fix fancy punctuation, so it gets swapped rather than deleted below
     for char, replacement in SCREEN_REPLACEMENTS.items():
         s = s.replace(char, replacement)
 
-    # anything else outside plain ASCII (emoji, accents) gets dropped
-    s = "".join(c for c in s if ord(c) < 128)
+    # anything else the board's fonts can't draw gets dropped: emoji, other alphabets, and
+    # invisible control characters. Whitespace stays for now, the next line makes it spaces
+    s = "".join(c for c in s if 32 <= ord(c) < 127 or (ord(c) < 128 and c.isspace()))
 
-    # removing a URL can leave double spaces behind
+    # tabs and newlines become one space, and removing a URL can leave double spaces behind
     s = re.sub(r"\s+", " ", s).strip()
     return s
 

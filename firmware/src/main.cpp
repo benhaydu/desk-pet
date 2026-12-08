@@ -19,6 +19,8 @@
 #include "timerview.h"
 #include "music.h"
 #include "game.h"
+#include "fonts.h"
+#include "fonttest.h"
 
 
 const int FRAME_INTERVAL_MS = 33;
@@ -71,7 +73,7 @@ void setup()
   }
   tft.fillScreen(TFT_BLACK);
   sleepInit(); // after tft.init(), which switches the backlight on
-
+  fontsInit(frame); // the smooth fonts, loaded once and kept, see fonts.h
   eyesInit();
   networkInit();
   askStart();
@@ -177,9 +179,13 @@ void loop()
     {
       r = combine(r, leftover);
     }
+    if (fontTestTakeClear(leftover))
+    {
+      r = combine(r, leftover);
+    }
 
-    // a goal, a win or the focus summary covers everything, so the whole screen goes out
-    if (gameOwnsScreen())
+    // a goal, a win, the focus summary or the /fonts page covers everything, so the whole screen goes out
+    if (gameOwnsScreen() || fontTestActive())
     {
       r = {0, 0, 320, 240};
     }
@@ -202,6 +208,7 @@ void loop()
     drawSleep();      // closed eyes and z's at night
     drawSceneFront(); // in front of Steve
     drawGame(r);      // the score ticker along the bottom, or a celebration over everything
+    drawFontTest();   // test only: the /fonts page, over even that
 
     unsigned long drawDone = micros();
 
@@ -342,6 +349,11 @@ void loop()
       setup_t s; tft.getSetup(s);
       Serial.printf("spi %d MHz\n", s.tft_spi_freq / 10);
       Serial.println(timingOn ? "timing on: fps, average draw and push, slowest frame, data pushed" : "timing off");
+    }
+    else if (strcmp(question, "/fonts") == 0)
+    {
+      // test only: the new fonts and colours on the real panel, plus what they cost to draw
+      fontTestToggle();
     }
     else if (strcmp(question, "/game") == 0)
     {

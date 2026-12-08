@@ -10,6 +10,13 @@ static const int BLINK_SPEED = 20;
 static const int CLOSED_HOLD_MS = 40;
 static const int EYE_RADIUS = 18;
 static constexpr uint16_t EYE_COLOR = pal::EYE; // Leaf, see palette.h
+static uint16_t eyeColour = EYE_COLOR;           // what he wears right now, a screen can tint it
+
+// a screen can tint his eyes. A new colour fades in from whatever he had, so a change of
+// album is a smooth shift instead of a jump
+static const unsigned long EYE_FADE_MS = 500;
+static uint16_t eyeFrom = EYE_COLOR, eyeTo = EYE_COLOR;
+static unsigned long eyeFadeStart = 0;
 static const int LID_PAD = 2; // lids overshoot the eye a bit to hide the anti-aliased edge
 
 static const int LOOK_RANGE_X = REGION_MARGIN_X; // can't look past the margin or it gets cut off
@@ -313,7 +320,34 @@ void setFaceStretch(float s)
 {
   faceStretch = s;
 }
+// his eye colour this frame: partway from the old colour to the new one while it fades
+static uint16_t eyeColourNow()
+{
+  unsigned long into = millis() - eyeFadeStart;
+  if (into >= EYE_FADE_MS)
+  {
+    return eyeTo;
+  }
+  float t = into / (float)EYE_FADE_MS;
+  t = t * t * (3 - 2 * t); // eases in and out, so it doesn't start or stop with a jolt
+  return frame.alphaBlend((uint8_t)(t * 255), eyeTo, eyeFrom);
+}
 
+void setEyeColour(uint16_t colour)
+{
+  if (colour == eyeTo)
+  {
+    return; // already there or on its way, don't restart the fade
+  }
+  eyeFrom = eyeColourNow(); // from wherever it is right now, even mid-fade
+  eyeTo = colour;
+  eyeFadeStart = millis();
+}
+
+void resetEyeColour()
+{
+  setEyeColour(EYE_COLOR);
+}
 void setGazeTarget(float x, float y)
 {
   if (!gazeOverride)
@@ -542,7 +576,7 @@ static void drawEye(int cx, int cy,        // where the eye's centre is (offset 
   int right_edge_x = left_edge_x + width;
   int bottom_edge_y = top_edge_y + height;
 
-  frame.fillSmoothRoundRect(left_edge_x, top_edge_y, width, height, radius, EYE_COLOR);
+  frame.fillSmoothRoundRect(left_edge_x, top_edge_y, width, height, radius, eyeColourNow());
 
   int lidLeft = left_edge_x - LID_PAD;
   int lidRight = right_edge_x + LID_PAD;

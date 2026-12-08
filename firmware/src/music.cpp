@@ -8,34 +8,41 @@
 #include "game.h"
 #include "timer.h"
 #include "timerview.h"
+#include "fonts.h"
 
 extern TFT_eSprite frame;
 
-static constexpr uint16_t GREY = rgb565(150, 150, 150);
-static constexpr uint16_t TRACK = rgb565(60, 60, 60);
-static constexpr uint16_t PLACEHOLDER = rgb565(40, 40, 40);
-static constexpr uint16_t NOTE = rgb565(90, 90, 90);
-static constexpr uint16_t HEADBAND = rgb565(80, 80, 92);
-static constexpr uint16_t CUPS = rgb565(105, 105, 120);
-static constexpr uint16_t NO_ACCENT = rgb565(190, 190, 190); // for black and white covers
+static constexpr uint16_t PLACEHOLDER = pal::TRACK; // an empty cover, until the real one arrives
+static constexpr uint16_t NOTE = pal::QUIET;
+static constexpr uint16_t NO_ACCENT = pal::QUIET;   // for black and white covers
 
-// the layout. Steve's box never overlaps the other three, so most frames only push his
-static const int ART_X = 12, ART_Y = 10;
+// the layout: the cover top left, Steve in his headphones beside it, then the title, the
+// artist in the cover's colour, and the progress bar with its times. Everything is placed
+// from the cover's size (ART_SIZE in ask.h), so changing that one number moves the rest.
+// Steve's box never overlaps the other three, so most frames only push his
+static const int ART_X = 18, ART_Y = 18;
+static const int ART_RADIUS = 7;
+static const int ART_BOTTOM = ART_Y + ART_SIZE;
+static const int TITLE_Y = ART_BOTTOM + 13;  // top of the title
+static const int LINE2_Y = TITLE_Y + 20;     // a title too long for one line takes two
+static const int ARTIST_GAP = 25;            // the artist's top, below the title's last line
+static const int BAR_Y = TITLE_Y + 60;
+static const int TIMES_Y = BAR_Y + 9;        // top of the times under it
+
 static const Rect ART_BOX = {ART_X, ART_Y, ART_SIZE, ART_SIZE};
-static const Rect STEVE_BOX = {150, 4, 170, 130};
-static const Rect TEXT_BOX = {0, 138, 320, 58};
-static const Rect BAR_BOX = {0, 196, 320, 40};
+static const Rect STEVE_BOX = {ART_X + ART_SIZE + 8, 4, 320 - (ART_X + ART_SIZE + 8), TITLE_Y - 9};
+static const Rect TEXT_BOX = {0, TITLE_Y - 4, 320, BAR_Y - 2 - (TITLE_Y - 4)};
+static const Rect BAR_BOX = {0, BAR_Y - 2, 320, 240 - (BAR_Y - 2)};
 static const Rect ALL = {0, 0, 320, 240};
 
-static const int TEXT_X = 12;
-static const int TEXT_W = 296;
-static const int BAR_X = 12, BAR_Y = 202, BAR_W = 296, BAR_H = 7;
-static const int TIMES_Y = 223;
+static const int TEXT_X = 20;
+static const int TEXT_W = 280;
+static const int BAR_X = 20, BAR_W = 280, BAR_H = 4;
 
-// Steve while listening: small, over on the right, centred at x 236, y 78
-static const float FACE_SCALE = 0.48f;
-static const int FACE_SHIFT = 76;
-static const int FACE_OFFSET_Y = -42;
+// Steve while listening: small, in the middle of the space right of the cover, sized to it
+static const float FACE_SCALE = ART_SIZE / 240.0f;
+static const int FACE_SHIFT = (ART_X + ART_SIZE + 320) / 2 - CENTER_X;
+static const int FACE_OFFSET_Y = ART_Y + ART_SIZE / 2 + 6 - CENTER_Y;
 
 // the headphones, in unscaled sizes, so they grow and shrink with him
 static const float BAND_R = 130;
@@ -109,6 +116,19 @@ static bool nudgeMine = false;
 static bool gazeMine = false;
 
 static int bobOffset();
+// his eyes in the cover's colour, lightened a little, the way the mockup tints them. A
+// black and white cover leaves them his own colour
+static void tintEyes()
+{
+    if (accent == NO_ACCENT)
+    {
+        resetEyeColour();
+    }
+    else
+    {
+        setEyeColour(frame.alphaBlend(166, accent, TFT_WHITE)); // 65% the cover, 35% white
+    }
+}
 static int glance = 1;                 // which of GLANCE_X he's looking at
 static unsigned long nextGlanceAt = 0;
 
@@ -249,7 +269,9 @@ void musicResult(const NowPlaying &n)
     {
         artOk = false; // the old cover is for another album, show the placeholder until this one arrives
         artAsked[0] = '\0';  // and ask for this one, even if it's an album we asked for before
-        accent = NO_ACCENT;
+        
+        // the colour stays the old album's until the new cover arrives, so it changes once
+        
         artDirty = true;
         textDirty = true;
         barDirty = true;
@@ -293,7 +315,12 @@ void musicArtReady()
     }
     else
     {
+        accent = NO_ACCENT; // no cover, no colour: quiet grey text and his own eyes
         Serial.println("album art failed, showing a placeholder");
+    }
+    if (shown)
+    {
+        tintEyes(); // his eyes take the new cover's colour
     }
     artDirty = true;
     textDirty = true; // the artist and the bar are in the cover's colour
@@ -397,6 +424,7 @@ static void show()
     setExpression(song.playing ? HAPPY : NEUTRAL);
     showingPlaying = song.playing;
     shown = true;
+    tintEyes();
     leaving = false;
     shownAt = millis();
     artDirty = textDirty = barDirty = true; // nothing of it is on screen yet
@@ -413,6 +441,7 @@ static void hide(bool blocked)
         setExpression(NEUTRAL);
     }
     stopLooking();
+    resetEyeColour();
     if (nudgeMine)
     {
         setFaceNudge(0, 0);
@@ -445,11 +474,13 @@ void updateMusic()
         snprintf(artAsked, sizeof(artAsked), "%s", song.artId);
     }
 
-    // the game ticker borrows the progress bar's band. When it goes, the bar comes back
+    // the game ticker borrows the bottom of the screen: the bar, and the end of a long
+    // title's artist. When it goes, both come back
     if (gameTickerUp() != tickerWas)
     {
         tickerWas = gameTickerUp();
         barDirty = true;
+        textDirty = true;
     }
 
     // up while it plays (and for a few seconds after, between songs), or while a song sits paused
@@ -558,7 +589,7 @@ static int bobOffset()
 
 static void drawPlaceholder()
 {
-    frame.fillSmoothRoundRect(ART_X, ART_Y, ART_SIZE, ART_SIZE, 8, PLACEHOLDER, pal::GROUND);
+    frame.fillSmoothRoundRect(ART_X, ART_Y, ART_SIZE, ART_SIZE, ART_RADIUS, PLACEHOLDER, pal::GROUND);
     // a pair of joined notes in the middle
     int cx = ART_X + ART_SIZE / 2, cy = ART_Y + ART_SIZE / 2;
     frame.fillSmoothCircle(cx - 14, cy + 18, 8, NOTE, PLACEHOLDER);
@@ -567,6 +598,37 @@ static void drawPlaceholder()
     frame.fillRect(cx + 22, cy - 28, 4, 40, NOTE);
     frame.fillTriangle(cx - 8, cy - 22, cx + 26, cy - 28, cx + 26, cy - 20, NOTE);
     frame.fillTriangle(cx - 8, cy - 22, cx + 26, cy - 20, cx - 8, cy - 14, NOTE);
+}
+// the cover's corners rounded off into the ground. The library can't draw an image with
+// round corners, so each pixel in a corner that's outside the curve is blended toward the
+// ground by how far outside it is: a soft edge, like the shapes drawn with fillSmooth
+static void roundCorners(int x, int y, int size, int r)
+{
+    for (int j = 0; j < r; j++)
+    {
+        for (int i = 0; i < r; i++)
+        {
+            // from this pixel's middle to the middle of the corner's circle
+            float dx = r - i - 0.5f, dy = r - j - 0.5f;
+            float outside = sqrtf(dx * dx + dy * dy) - r + 0.5f;
+            if (outside <= 0)
+            {
+                continue;
+            }
+            uint8_t keep = outside >= 1 ? 0 : (uint8_t)((1 - outside) * 255);
+            // the same spot in all four corners, mirrored
+            int xs[2] = {x + i, x + size - 1 - i};
+            int ys[2] = {y + j, y + size - 1 - j};
+            for (int a = 0; a < 2; a++)
+            {
+                for (int b = 0; b < 2; b++)
+                {
+                    uint16_t was = frame.readPixel(xs[a], ys[b]);
+                    frame.drawPixel(xs[a], ys[b], frame.alphaBlend(keep, was, pal::GROUND));
+                }
+            }
+        }
+    }
 }
 
 static void drawArt()
@@ -580,6 +642,7 @@ static void drawArt()
     frame.setSwapBytes(true);
     frame.pushImage(ART_X, ART_Y, ART_SIZE, ART_SIZE, artPixels);
     frame.setSwapBytes(false);
+    roundCorners(ART_X, ART_Y, ART_SIZE, ART_RADIUS);
 }
 
 // text that fits maxW in the current font, cut with "..." if it has to be
@@ -609,98 +672,86 @@ static void fitLine(char *out, size_t size, const char *text, int maxW)
 static void drawText()
 {
     char line1[72], line2[72] = "", artist[72];
-    int titleY, line2Y = 0, artistY;
 
-    frame.setTextDatum(ML_DATUM);
+    frame.setTextDatum(TL_DATUM);
+    useFont(frame, Font::Title);
 
-    // the title: big if it fits, then smaller, then two smaller lines, then cut
-    frame.setFreeFont(&FreeSansBold12pt7b);
+    // the title on one line if it fits, else broken at the last space that lets the first
+    // line fit, with the rest on a second line (cut if even that's too long)
     if (frame.textWidth(song.title) <= TEXT_W)
     {
         snprintf(line1, sizeof(line1), "%s", song.title);
-        titleY = 152;
-        artistY = 178;
     }
     else
     {
-        frame.setFreeFont(&FreeSansBold9pt7b);
-        if (frame.textWidth(song.title) <= TEXT_W)
+        int split = -1;
+        for (int i = strlen(song.title) - 1; i > 0; i--)
         {
-            snprintf(line1, sizeof(line1), "%s", song.title);
-            titleY = 154;
-            artistY = 177;
+            if (song.title[i] != ' ')
+            {
+                continue;
+            }
+            snprintf(line1, sizeof(line1), "%.*s", i, song.title);
+            if (frame.textWidth(line1) <= TEXT_W)
+            {
+                split = i;
+                break;
+            }
+        }
+        if (split < 0)
+        {
+            fitLine(line1, sizeof(line1), song.title, TEXT_W); // one long word, nothing better than cutting it
         }
         else
         {
-            // break at the last space where the first line still fits
-            int split = -1;
-            for (int i = strlen(song.title) - 1; i > 0; i--)
-            {
-                if (song.title[i] != ' ')
-                {
-                    continue;
-                }
-                snprintf(line1, sizeof(line1), "%.*s", i, song.title);
-                if (frame.textWidth(line1) <= TEXT_W)
-                {
-                    split = i;
-                    break;
-                }
-            }
-            if (split < 0)
-            {
-                fitLine(line1, sizeof(line1), song.title, TEXT_W); // one long word, nothing better than cutting it
-            }
-            else
-            {
-                fitLine(line2, sizeof(line2), song.title + split + 1, TEXT_W);
-            }
-            titleY = 147;
-            line2Y = 166;
-            artistY = 186;
+            fitLine(line2, sizeof(line2), song.title + split + 1, TEXT_W);
         }
     }
 
-    frame.setTextColor(pal::TEXT);
-    frame.drawString(line1, TEXT_X, titleY);
+    frame.setTextColor(pal::TEXT, pal::GROUND);
+    frame.drawString(line1, TEXT_X, TITLE_Y);
+    int artistY = TITLE_Y + ARTIST_GAP;
     if (line2[0] != '\0')
     {
-        frame.drawString(line2, TEXT_X, line2Y);
+        frame.drawString(line2, TEXT_X, LINE2_Y);
+        artistY = LINE2_Y + ARTIST_GAP - 4; // a touch closer, so the two-line title still clears the bar
     }
 
-    frame.setFreeFont(&FreeSansBold9pt7b);
+    useFont(frame, Font::Label);
     fitLine(artist, sizeof(artist), song.artist, TEXT_W);
-    frame.setTextColor(accent); // the cover's colour, light grey until it arrives
+    frame.setTextColor(accent, pal::GROUND); // the cover's colour, quiet grey until it arrives
     frame.drawString(artist, TEXT_X, artistY);
+    releaseFont(frame);
 }
 
 static void drawBar()
 {
     unsigned long p = progressNow();
-    frame.fillSmoothRoundRect(BAR_X, BAR_Y, BAR_W, BAR_H, 3, TRACK, pal::GROUND);
+    frame.fillSmoothRoundRect(BAR_X, BAR_Y, BAR_W, BAR_H, 2, pal::TRACK, pal::GROUND);
     int fill = song.durationMs == 0 ? 0 : (int)((uint64_t)BAR_W * p / song.durationMs);
     if (fill >= BAR_H) // any shorter and the rounded ends would overlap
     {
-        frame.fillSmoothRoundRect(BAR_X, BAR_Y, fill, BAR_H, 3, accent, TRACK);
+        frame.fillSmoothRoundRect(BAR_X, BAR_Y, fill, BAR_H, 2, accent, pal::TRACK);
     }
 
     char text[16];
-    frame.setFreeFont(&FreeSansBold9pt7b);
-    frame.setTextColor(GREY);
+    useFont(frame, Font::Label); // its digits are all one width, so the times don't jiggle
+    frame.setTextColor(pal::QUIET, pal::GROUND);
     unsigned long s = p / 1000;
     snprintf(text, sizeof(text), "%lu:%02lu", s / 60, s % 60);
-    frame.setTextDatum(ML_DATUM);
+    frame.setTextDatum(TL_DATUM);
     frame.drawString(text, BAR_X, TIMES_Y);
     s = song.durationMs / 1000;
     snprintf(text, sizeof(text), "%lu:%02lu", s / 60, s % 60);
-    frame.setTextDatum(MR_DATUM);
+    frame.setTextDatum(TR_DATUM);
     frame.drawString(text, BAR_X + BAR_W, TIMES_Y);
+    releaseFont(frame);
 
     // paused: the usual two bars, in the middle between the times
     if (song.paused)
     {
         int x = BAR_X + BAR_W / 2 - PAUSE_GAP / 2 - PAUSE_BAR_W;
-        int y = TIMES_Y - PAUSE_BAR_H / 2;
+        int y = TIMES_Y + 1;
         frame.fillSmoothRoundRect(x, y, PAUSE_BAR_W, PAUSE_BAR_H, 1, pal::TEXT, pal::GROUND);
         frame.fillSmoothRoundRect(x + PAUSE_BAR_W + PAUSE_GAP, y, PAUSE_BAR_W, PAUSE_BAR_H, 1, pal::TEXT, pal::GROUND);
     }
@@ -714,12 +765,12 @@ static void drawHeadphones()
     int r = BAND_R * s;
     int thick = max(3, (int)(BAND_THICK * s));
     // over the top: drawSmoothArc counts clockwise from 6 o'clock, so 95 to 265 is the top half
-    frame.drawSmoothArc(ax, ay, r, r - thick, 95, 265, HEADBAND, pal::GROUND, true);
+    frame.drawSmoothArc(ax, ay, r, r - thick, 95, 265, pal::HEADBAND, pal::GROUND, true);
     for (int side = -1; side <= 1; side += 2)
     {
         float cx = ax + side * (r - thick / 2.0f);
         frame.fillSmoothRoundRect(cx - CUP_W * s / 2, ay - CUP_H * s / 2 + CUP_DROP * s, CUP_W * s, CUP_H * s,
-                                  9 * s, CUPS, pal::GROUND);
+                                  9 * s, pal::CUPS, pal::GROUND);
     }
 }
 

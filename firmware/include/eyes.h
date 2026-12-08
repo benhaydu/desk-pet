@@ -65,3 +65,5 @@ void setFaceStretch(float s);                // instant height multiplier, 1.0 =
 void setGazeTarget(float x, float y);        // eyes follow this spot until cleared
 void clearGazeTarget();                      // back to his own glances
 void faceAnchor(float &x, float &y, float &scale); // his middle right now (size, shift and nudge, not glances), for drawing things on him
+void setEyeColour(uint16_t colour);          // tints his eyes, Now Playing uses the cover's colour
+void resetEyeColour();                       // back to his own Leaf

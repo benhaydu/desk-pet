@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include "ask.h"
 #include "colors.h"
+#include "palette.h"
 #include "eyes.h"
 #include "game.h"
 #include "timer.h"
@@ -60,8 +61,8 @@ static constexpr uint16_t GREY = rgb565(180, 190, 200);
 static constexpr uint16_t DIM = rgb565(150, 165, 185);
 static constexpr uint16_t NO_COLOUR = rgb565(120, 120, 120);
 static constexpr uint16_t LOGO_DISC = rgb565(236, 240, 245); // what /logo puts behind the logo
-// Steve's own eye colour for the summary, where he isn't in team colours. Match it to eyes.cpp
-static constexpr uint16_t STEVE_EYE = rgb565(63, 214, 236);
+// Steve's own eye colour for the summary, where he isn't in team colours
+static constexpr uint16_t STEVE_EYE = pal::EYE;
 
 // spotting goals: what each game looked like in the last answer
 enum class ScoreKind
@@ -119,7 +120,8 @@ static unsigned long showStart = 0;
 static bool clearPending = false;
 
 static GameState latest = {};  // the last good answer, for the ticker
-static bool aside = false;
+static bool aside = false;  // something needs his face and the band
+static bool asleep = false; // asleep or waking: celebrations wait, the ticker doesn't
 
 // a focus timer: nothing interrupts it, and a summary of the games comes after
 static bool inFocus = false;
@@ -950,21 +952,21 @@ static int crawlItem(const TeamGame &g, int x, bool draw)
         return width;
     }
 
-    drawLogo(g.league, g.us, g.usColor, x + LOGO_SMALL / 2, mid - 1, LOGO_SMALL, TFT_BLACK);
+    drawLogo(g.league, g.us, g.usColor, x + LOGO_SMALL / 2, mid - 1, LOGO_SMALL, pal::GROUND);
     x += LOGO_SMALL + 8;
     frame.setFreeFont(&FreeSansBold12pt7b);
     frame.setTextDatum(ML_DATUM);
-    frame.setTextColor(TFT_WHITE);
+    frame.setTextColor(pal::TEXT);
     frame.drawString(score, x, mid);
     x += scoreW + 8;
-    drawLogo(g.league, g.them, g.themColor, x + LOGO_SMALL / 2, mid - 1, LOGO_SMALL, TFT_BLACK);
+    drawLogo(g.league, g.them, g.themColor, x + LOGO_SMALL / 2, mid - 1, LOGO_SMALL, pal::GROUND);
     x += LOGO_SMALL + 12;
     frame.setFreeFont(&FreeSansBold9pt7b);
     frame.setTextDatum(ML_DATUM);
     frame.setTextColor(GREY);
     frame.drawString(g.detail, x, mid);
     x += detailW + CRAWL_GAP / 2;
-    frame.fillSmoothCircle(x, mid - 1, 2, DIM, TFT_BLACK); // a small dot between games
+    frame.fillSmoothCircle(x, mid - 1, 2, DIM, pal::GROUND); // a small dot between games
     return width;
 }
 
@@ -993,7 +995,7 @@ static bool crawlDone()
 
 static void drawCrawl()
 {
-    frame.fillRect(BAND.x, BAND.y, BAND.w, BAND.h, TFT_BLACK);
+    frame.fillRect(BAND.x, BAND.y, BAND.w, BAND.h, pal::GROUND);
     int w = crawlPattern(0, false);
     if (!crawlOn || w <= 0)
     {
@@ -1145,9 +1147,10 @@ void gameResult(const GameState &g)
     latest = g;
 }
 
-void gameSetAside(bool a)
+void gameSetAside(bool a, bool s)
 {
     aside = a;
+    asleep = s;
 }
 
 void updateGame()
@@ -1182,7 +1185,7 @@ void updateGame()
     }
 
     // a takeover: finished, or cut short because Steve's needed (a question comes first)
-    if (showing != Show::None && (now - showStart >= showLength(showing) || aside))
+    if (showing != Show::None && (now - showStart >= showLength(showing) || aside || asleep))
     {
         endShow();
     }
@@ -1190,7 +1193,7 @@ void updateGame()
     {
         pending = Show::None; // it waited so long it's not news anymore
     }
-    if (showing == Show::None && !aside && !inFocus)
+    if (showing == Show::None && !aside && !asleep && !inFocus)
     {
         if (summaryDue)
         {
@@ -1234,6 +1237,14 @@ void updateGame()
     }
     // out of the way of everything else that uses the band, or the whole screen
     crawlHidden = aside || showing != Show::None;
+
+    // something just took the band over: its last frame would otherwise sit there frozen, so
+    // redraw the whole screen once without it. A takeover covers everything anyway
+    if (crawlWasDrawn && crawlHidden && showing == Show::None)
+    {
+        clearPending = true;
+        crawlWasDrawn = false;
+    }
 }
 
 

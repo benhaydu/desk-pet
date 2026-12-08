@@ -2,6 +2,7 @@
 #include <TFT_eSPI.h>
 #include "clocktime.h"
 #include "colors.h"
+#include "palette.h"
 #include "eyes.h"
 #include "sleep.h"
 
@@ -604,7 +605,7 @@ void drawSleep()
             float x = -1 + 2.0f * i / CLOSED_STEPS;
             int nx = cx + (int)(x * CLOSED_HALF_W);
             int ny = CLOSED_Y + (int)(CLOSED_DIP * (1 - x * x));
-            frame.drawWideLine(px, py, nx, ny, CLOSED_THICK, TFT_WHITE, TFT_BLACK);
+            frame.drawWideLine(px, py, nx, ny, CLOSED_THICK, TFT_WHITE, pal::GROUND);
             px = nx;
             py = ny;
         }
@@ -617,7 +618,7 @@ void drawSleep()
         uint8_t alpha = (uint8_t)(sinf(t * PI) * 255);
         frame.setFreeFont(t < 0.5f ? &FreeSansBold9pt7b : &FreeSansBold12pt7b);
         frame.setTextDatum(MC_DATUM);
-        frame.setTextColor(frame.alphaBlend(alpha, Z_COLOUR, TFT_BLACK));
+        frame.setTextColor(frame.alphaBlend(alpha, Z_COLOUR, pal::GROUND));
         frame.drawString("z", Z_START_X + (int)(Z_RISE_X * t), Z_START_Y - (int)(Z_RISE_Y * t));
     }
 }

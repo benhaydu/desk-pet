@@ -1,5 +1,6 @@
 #include <TFT_eSPI.h>
 #include "eyes.h"
+#include "palette.h"
 
 // the sprite is created in main.cpp
 extern TFT_eSprite frame;
@@ -8,7 +9,7 @@ static const int MIN_EYE_HEIGHT = 6;
 static const int BLINK_SPEED = 20;
 static const int CLOSED_HOLD_MS = 40;
 static const int EYE_RADIUS = 18;
-static constexpr uint16_t EYE_COLOR = 0x2E6E; 
+static constexpr uint16_t EYE_COLOR = pal::EYE; // Leaf, see palette.h
 static const int LID_PAD = 2; // lids overshoot the eye a bit to hide the anti-aliased edge
 
 static const int LOOK_RANGE_X = REGION_MARGIN_X; // can't look past the margin or it gets cut off
@@ -565,18 +566,18 @@ static void drawEye(int cx, int cy,        // where the eye's centre is (offset 
   frame.fillTriangle(lidLeft, lidTop,
                      lidRight, lidTop,
                      lidLeft, top_edge_y + leftDrop,
-                     TFT_BLACK);
+                     pal::GROUND);
   frame.fillTriangle(lidRight, lidTop,
                      lidRight, top_edge_y + rightDrop,
                      lidLeft, top_edge_y + leftDrop,
-                     TFT_BLACK);
+                     pal::GROUND);
 
   if (currentExpr.lidBottom > 0)
   {
     int rise = currentExpr.lidBottom * lidScale;
     frame.fillRect(lidLeft, bottom_edge_y - rise,
                    lidRight - lidLeft, rise + LID_PAD,
-                   TFT_BLACK);
+                   pal::GROUND);
   }
 }
 

@@ -4,6 +4,7 @@
 #include "colors.h"
 #include "eyes.h"
 #include "music.h"
+#include "palette.h"
 #include "game.h"
 #include "timer.h"
 #include "timerview.h"
@@ -557,7 +558,7 @@ static int bobOffset()
 
 static void drawPlaceholder()
 {
-    frame.fillSmoothRoundRect(ART_X, ART_Y, ART_SIZE, ART_SIZE, 8, PLACEHOLDER, TFT_BLACK);
+    frame.fillSmoothRoundRect(ART_X, ART_Y, ART_SIZE, ART_SIZE, 8, PLACEHOLDER, pal::GROUND);
     // a pair of joined notes in the middle
     int cx = ART_X + ART_SIZE / 2, cy = ART_Y + ART_SIZE / 2;
     frame.fillSmoothCircle(cx - 14, cy + 18, 8, NOTE, PLACEHOLDER);
@@ -660,7 +661,7 @@ static void drawText()
         }
     }
 
-    frame.setTextColor(TFT_WHITE);
+    frame.setTextColor(pal::TEXT);
     frame.drawString(line1, TEXT_X, titleY);
     if (line2[0] != '\0')
     {
@@ -676,7 +677,7 @@ static void drawText()
 static void drawBar()
 {
     unsigned long p = progressNow();
-    frame.fillSmoothRoundRect(BAR_X, BAR_Y, BAR_W, BAR_H, 3, TRACK, TFT_BLACK);
+    frame.fillSmoothRoundRect(BAR_X, BAR_Y, BAR_W, BAR_H, 3, TRACK, pal::GROUND);
     int fill = song.durationMs == 0 ? 0 : (int)((uint64_t)BAR_W * p / song.durationMs);
     if (fill >= BAR_H) // any shorter and the rounded ends would overlap
     {
@@ -700,8 +701,8 @@ static void drawBar()
     {
         int x = BAR_X + BAR_W / 2 - PAUSE_GAP / 2 - PAUSE_BAR_W;
         int y = TIMES_Y - PAUSE_BAR_H / 2;
-        frame.fillSmoothRoundRect(x, y, PAUSE_BAR_W, PAUSE_BAR_H, 1, TFT_WHITE, TFT_BLACK);
-        frame.fillSmoothRoundRect(x + PAUSE_BAR_W + PAUSE_GAP, y, PAUSE_BAR_W, PAUSE_BAR_H, 1, TFT_WHITE, TFT_BLACK);
+        frame.fillSmoothRoundRect(x, y, PAUSE_BAR_W, PAUSE_BAR_H, 1, pal::TEXT, pal::GROUND);
+        frame.fillSmoothRoundRect(x + PAUSE_BAR_W + PAUSE_GAP, y, PAUSE_BAR_W, PAUSE_BAR_H, 1, pal::TEXT, pal::GROUND);
     }
 }
 
@@ -713,12 +714,12 @@ static void drawHeadphones()
     int r = BAND_R * s;
     int thick = max(3, (int)(BAND_THICK * s));
     // over the top: drawSmoothArc counts clockwise from 6 o'clock, so 95 to 265 is the top half
-    frame.drawSmoothArc(ax, ay, r, r - thick, 95, 265, HEADBAND, TFT_BLACK, true);
+    frame.drawSmoothArc(ax, ay, r, r - thick, 95, 265, HEADBAND, pal::GROUND, true);
     for (int side = -1; side <= 1; side += 2)
     {
         float cx = ax + side * (r - thick / 2.0f);
         frame.fillSmoothRoundRect(cx - CUP_W * s / 2, ay - CUP_H * s / 2 + CUP_DROP * s, CUP_W * s, CUP_H * s,
-                                  9 * s, CUPS, TFT_BLACK);
+                                  9 * s, CUPS, pal::GROUND);
     }
 }
 
@@ -729,7 +730,7 @@ static void drawPart(Rect box, bool &dirty, void (*draw)(), Rect pushed)
     {
         return;
     }
-    frame.fillRect(box.x, box.y, box.w, box.h, TFT_BLACK);
+    frame.fillRect(box.x, box.y, box.w, box.h, pal::GROUND);
     draw();
     dirty = false;
     if (!contains(pushed, box))

@@ -2,6 +2,7 @@
 #include "eyes.h"
 #include "scene.h"
 #include "colors.h"
+#include "palette.h"
 
 extern TFT_eSprite frame;
 
@@ -185,7 +186,7 @@ static void drawUmbrella()
         for (int k = 1; k <= STEPS; k++)
         {
             Pt next = bezier(a, dip, b, k / (float)STEPS);
-            frame.fillTriangle(a.x, a.y, prev.x, prev.y, next.x, next.y, TFT_BLACK);
+            frame.fillTriangle(a.x, a.y, prev.x, prev.y, next.x, next.y, pal::GROUND);
             prev = next;
         }
     }
@@ -259,7 +260,7 @@ static void sunBack(unsigned long t)
         float a = PI * 0.2f + i * PI * 0.075f + sway;
         // every other beam a little brighter, and each one pulses on its own
         int alpha = 31 + 15 * sinf(ts * 1.3f + i * 1.7f) + (i % 2 == 0 ? 13 : 0);
-        uint16_t color = frame.alphaBlend(alpha, SUN_YELLOW, TFT_BLACK);
+        uint16_t color = frame.alphaBlend(alpha, SUN_YELLOW, pal::GROUND);
 
         Pt left = fromSun(a - BEAM_HALF, BEAM_LEN);
         Pt right = fromSun(a + BEAM_HALF, BEAM_LEN);

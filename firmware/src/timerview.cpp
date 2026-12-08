@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <TFT_eSPI.h>
 #include "colors.h"
+#include "palette.h"
 #include "timer.h"
 #include "timerview.h"
 #include "vine.h"
@@ -29,7 +30,7 @@ static const Rect RING_BOX = {RING_X - RING_R - 2, RING_Y - RING_R - 2, 2 * RING
 
 // the middle of the ring: everywhere the small Steve can reach (glances, blinks, the
 // time's-up hop) plus the text. Most frames only this changes
-static const Rect MIDDLE_BOX = {58, 48, 204, 136};
+static const Rect MIDDLE_BOX = {58, 48, 204, 144};
 
 // time's up: wide eyes, a little hop every so often, and the words pulsing
 static const float ALERT_STRETCH = 1.1f;
@@ -521,7 +522,7 @@ static void drawTime(int x, int y)
     snprintf(text, sizeof(text), "%lu:%02lu", s / 60, s % 60);
     frame.setFreeFont(&FreeSansBold12pt7b);
     frame.setTextDatum(MC_DATUM);
-    frame.setTextColor(TFT_WHITE);
+    frame.setTextColor(pal::TEXT);
     frame.drawString(text, x, y);
 }
 
@@ -529,10 +530,10 @@ static void drawRing()
 {
     // drawn every frame even when only the middle is pushed: the frame's clear wipes the
     // parts of the ring that cross the middle box, and the sprite has to stay complete
-    frame.drawSmoothArc(RING_X, RING_Y, RING_R, RING_R - RING_THICK, 0, 360, TRACK, TFT_BLACK);
+    frame.drawSmoothArc(RING_X, RING_Y, RING_R, RING_R - RING_THICK, 0, 360, TRACK, pal::GROUND);
     if (sweep >= 360)
     {
-        frame.drawSmoothArc(RING_X, RING_Y, RING_R, RING_R - RING_THICK, 0, 360, PLAIN_BLUE, TFT_BLACK);
+        frame.drawSmoothArc(RING_X, RING_Y, RING_R, RING_R - RING_THICK, 0, 360, PLAIN_BLUE, pal::GROUND);
     }
     else if (sweep > 0)
     {
@@ -554,7 +555,7 @@ static void drawRing()
     {
         // brightness pulsing between about half and full
         float wave = 0.5f + 0.5f * cosf(2 * PI * ((millis() - endStart) % PULSE_MS) / PULSE_MS);
-        uint16_t colour = frame.alphaBlend((uint8_t)(130 + 125 * wave), TFT_WHITE, TFT_BLACK);
+        uint16_t colour = frame.alphaBlend((uint8_t)(130 + 125 * wave), pal::TEXT, pal::GROUND);
         frame.setFreeFont(&FreeSansBold12pt7b);
         frame.setTextDatum(MC_DATUM);
         frame.setTextColor(colour);
@@ -574,7 +575,7 @@ static void drawVineLook(Rect pushed)
     {
         if (settled())
         {
-            frame.fillRect(VINE_BOX.x, VINE_BOX.y, VINE_BOX.w, VINE_BOX.h, TFT_BLACK);
+            frame.fillRect(VINE_BOX.x, VINE_BOX.y, VINE_BOX.w, VINE_BOX.h, pal::GROUND);
         }
         drawVine(growth, bloom, slide);
     }
@@ -590,7 +591,7 @@ static void drawVineLook(Rect pushed)
     else if (stage == Stage::VineEnd)
     {
         frame.setFreeFont(&FreeSansBold12pt7b);
-        frame.setTextColor(TFT_WHITE);
+        frame.setTextColor(pal::TEXT);
         frame.drawString("Break time!", VINE_TEXT_X, VINE_TEXT_Y);
         frame.setFreeFont(&FreeSansBold9pt7b);
         frame.setTextColor(HINT_GREY);

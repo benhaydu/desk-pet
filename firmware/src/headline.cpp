@@ -2,6 +2,7 @@
 #include <TFT_eSPI.h>
 #include "eyes.h" // REGION_Y and REGION_H
 #include "headline.h"
+#include "palette.h"
 
 extern TFT_eSprite frame;
 
@@ -79,12 +80,12 @@ void drawHeadline(Rect pushed)
         return;
     }
 
-    frame.fillRect(0, STRIP_Y, STRIP_W, STRIP_H, TFT_BLACK);
+    frame.fillRect(0, STRIP_Y, STRIP_W, STRIP_H, pal::GROUND);
 
     if (showing)
     {
         frame.setFreeFont(chosenFont);
-        frame.setTextColor(TFT_WHITE, TFT_BLACK);
+        frame.setTextColor(pal::TEXT, pal::GROUND);
         frame.setTextDatum(MC_DATUM);
         frame.drawString(text, STRIP_W / 2, STRIP_Y + STRIP_H / 2);
     }

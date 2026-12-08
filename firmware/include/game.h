@@ -14,7 +14,10 @@ void drawGame(Rect pushed);          // once per frame, last thing before the pu
 bool gameOwnsScreen();               // a celebration or the summary is up: push the whole screen
 bool gameTakeExtra(Rect &out);       // after the main push: the ticker, if it changed outside that region
 bool gameTakeClear(Rect &out);       // true once after a celebration ends, with the area to wipe
-void gameSetAside(bool aside);       // true while Steve needs his face: answers, the briefing, the paper, sleep
+// aside: Steve needs his face and the bottom band (answers, the briefing, the paper), so the
+// ticker hides and celebrations wait. asleep: he's asleep or waking up, so celebrations wait,
+// but the ticker keeps crawling under his closed eyes
+void gameSetAside(bool aside, bool asleep);
 bool gameTickerUp();                 // the ticker is using the bottom band, so the music hides its progress bar
 bool gameBusy();                     // a game is live or a celebration is waiting, so he stays up for it
 bool gameTap();                      // a tap. True if it ended a celebration or the summary early

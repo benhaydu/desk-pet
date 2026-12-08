@@ -2,6 +2,7 @@
 #include <TFT_eSPI.h>
 #include "colors.h"
 #include "panel.h"
+#include "palette.h"
 
 // your own team images, if you've made them. tools/make_team_icons.py writes this file from
 // PNGs in firmware/icons/, and both are gitignored, so anyone else building the repo
@@ -56,18 +57,18 @@ static_assert(TEAM_ICON_SIZE == ICON_SLOT, "rerun make_team_icons.py with SIZE m
 
 static void iconPuck(int x, int y, uint16_t c)
 {
-    frame.drawWideLine(x + 26, y + 2, x + 12, y + 24, 4, c, TFT_BLACK); // shaft
-    frame.drawWideLine(x + 12, y + 24, x + 3, y + 26, 5, c, TFT_BLACK); // blade
+    frame.drawWideLine(x + 26, y + 2, x + 12, y + 24, 4, c, pal::GROUND); // shaft
+    frame.drawWideLine(x + 12, y + 24, x + 3, y + 26, 5, c, pal::GROUND); // blade
     frame.fillEllipse(x + 24, y + 27, 6, 3, PUCK_GREY);
 }
 
 static void iconFootball(int x, int y, uint16_t c)
 {
     frame.fillEllipse(x + 16, y + 16, 15, 9, c);
-    frame.fillRect(x + 9, y + 15, 14, 2, TFT_BLACK); // seam
+    frame.fillRect(x + 9, y + 15, 14, 2, pal::GROUND); // seam
     for (int lx = x + 11; lx <= x + 20; lx += 3)
     {
-        frame.fillRect(lx, y + 12, 2, 9, TFT_BLACK); // laces
+        frame.fillRect(lx, y + 12, 2, 9, pal::GROUND); // laces
     }
 }
 
@@ -94,7 +95,7 @@ static void iconMaple(int x, int y, uint16_t c)
 static void iconChip(int x, int y, uint16_t c)
 {
     frame.fillRoundRect(x + 7, y + 7, 19, 19, 3, c);
-    frame.fillRect(x + 12, y + 12, 9, 9, TFT_BLACK);
+    frame.fillRect(x + 12, y + 12, 9, 9, pal::GROUND);
     for (int i = 0; i < 3; i++)
     {
         int o = 10 + i * 6;
@@ -107,13 +108,13 @@ static void iconChip(int x, int y, uint16_t c)
 
 static void iconGlobe(int x, int y, uint16_t c)
 {
-    frame.fillSmoothCircle(x + 16, y + 16, 15, c, TFT_BLACK);
-    // meridian two pixels thick, then the equator and two latitudes, all cut out in black
-    frame.drawEllipse(x + 16, y + 16, 7, 15, TFT_BLACK);
-    frame.drawEllipse(x + 16, y + 16, 6, 15, TFT_BLACK);
-    frame.fillRect(x + 1, y + 15, 31, 2, TFT_BLACK);
-    frame.fillRect(x + 4, y + 8, 25, 2, TFT_BLACK);
-    frame.fillRect(x + 4, y + 22, 25, 2, TFT_BLACK);
+    frame.fillSmoothCircle(x + 16, y + 16, 15, c, pal::GROUND);
+    // meridian two pixels thick, then the equator and two latitudes, all cut back out to the background
+    frame.drawEllipse(x + 16, y + 16, 7, 15, pal::GROUND);
+    frame.drawEllipse(x + 16, y + 16, 6, 15, pal::GROUND);
+    frame.fillRect(x + 1, y + 15, 31, 2, pal::GROUND);
+    frame.fillRect(x + 4, y + 8, 25, 2, pal::GROUND);
+    frame.fillRect(x + 4, y + 22, 25, 2, pal::GROUND);
 }
 
 // what each card id looks like. A new topic is one more line here
@@ -214,7 +215,7 @@ static void drawContent(int dx)
 {
     // the title row, clipped so a slide can never draw over mini Steve
     frame.setViewport(0, 0, TITLE_W, TITLE_H, false);
-    frame.fillRect(0, 0, TITLE_W, TITLE_H, TFT_BLACK);
+    frame.fillRect(0, 0, TITLE_W, TITLE_H, pal::GROUND);
     if (!drawImageIcon(card.id, ICON_X + dx, ICON_Y) && drawIcon != nullptr)
     {
         int inset = (ICON_SLOT - 32) / 2;
@@ -228,9 +229,9 @@ static void drawContent(int dx)
 
     // the lines, centred as a block, then the underline
     frame.setViewport(0, BODY_Y, SCREEN_W, BODY_H, false);
-    frame.fillRect(0, BODY_Y, SCREEN_W, BODY_H, TFT_BLACK);
+    frame.fillRect(0, BODY_Y, SCREEN_W, BODY_H, pal::GROUND);
     frame.setTextDatum(MC_DATUM);
-    frame.setTextColor(TFT_WHITE);
+    frame.setTextColor(pal::TEXT);
     // 3 lines sit at -40, 0, +40 around the middle, 2 lines at -20 and +20
     float first = LINES_MID - (card.lineCount - 1) * LINE_GAP / 2.0f;
     for (int i = 0; i < card.lineCount; i++)
@@ -247,18 +248,18 @@ static void drawContent(int dx)
 
 static void drawDots()
 {
-    frame.fillRect(0, DOTS_BAND_Y, SCREEN_W, DOTS_BAND_H, TFT_BLACK);
+    frame.fillRect(0, DOTS_BAND_Y, SCREEN_W, DOTS_BAND_H, pal::GROUND);
     int x0 = SCREEN_W / 2 - DOT_GAP * (dotTotal - 1) / 2;
     for (int i = 0; i < dotTotal; i++)
     {
         int x = x0 + i * DOT_GAP;
         if (i == dotIndex)
         {
-            frame.fillSmoothCircle(x, DOTS_Y, 3, accent, TFT_BLACK);
+            frame.fillSmoothCircle(x, DOTS_Y, 3, accent, pal::GROUND);
         }
         else
         {
-            frame.fillSmoothCircle(x, DOTS_Y, 2, DOT_GREY, TFT_BLACK);
+            frame.fillSmoothCircle(x, DOTS_Y, 2, DOT_GREY, pal::GROUND);
         }
     }
     frame.pushSprite(0, DOTS_BAND_Y, 0, DOTS_BAND_Y, SCREEN_W, DOTS_BAND_H);
@@ -351,9 +352,9 @@ void drawPanel()
 {
     if (clearAll)
     {
-        frame.fillRect(0, 0, TITLE_W, TITLE_H, TFT_BLACK);
-        frame.fillRect(0, BODY_Y, SCREEN_W, BODY_H, TFT_BLACK);
-        frame.fillRect(0, DOTS_BAND_Y, SCREEN_W, DOTS_BAND_H, TFT_BLACK);
+        frame.fillRect(0, 0, TITLE_W, TITLE_H, pal::GROUND);
+        frame.fillRect(0, BODY_Y, SCREEN_W, BODY_H, pal::GROUND);
+        frame.fillRect(0, DOTS_BAND_Y, SCREEN_W, DOTS_BAND_H, pal::GROUND);
         frame.pushSprite(0, 0, 0, 0, TITLE_W, TITLE_H);
         frame.pushSprite(0, BODY_Y, 0, BODY_Y, SCREEN_W, BODY_H);
         frame.pushSprite(0, DOTS_BAND_Y, 0, DOTS_BAND_Y, SCREEN_W, DOTS_BAND_H);

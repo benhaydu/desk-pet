@@ -13,6 +13,7 @@ from PIL import Image
 
 SIZE = 40  # has to match ICON_SLOT in panel.cpp, which checks it when it compiles
 PER_LINE = 12
+GROUND = (0x0B, 0x0F, 0x14, 255)  # has to match pal::GROUND in palette.h
 
 ROOT = Path(__file__).resolve().parent.parent
 ICON_DIR = ROOT / "firmware" / "icons"
@@ -28,8 +29,9 @@ def load(path: Path) -> Image.Image:
     image = Image.open(path).convert("RGBA")
     image.thumbnail((SIZE, SIZE), Image.Resampling.LANCZOS)  # shrink to fit, keep the shape
 
-    # centre it on black, so transparent parts become the screen's own background
-    canvas = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 255))
+    # centre it on the screen's ground colour (pal::GROUND, #0B0F14), so transparent parts
+    # become the screen's own background
+    canvas = Image.new("RGBA", (SIZE, SIZE), GROUND)
     offset = ((SIZE - image.width) // 2, (SIZE - image.height) // 2)
     canvas.alpha_composite(image, offset)
     return canvas.convert("RGB")

@@ -21,6 +21,7 @@
 #include "game.h"
 #include "fonts.h"
 #include "fonttest.h"
+#include "palette.h"
 
 
 const int FRAME_INTERVAL_MS = 33;
@@ -71,7 +72,7 @@ void setup()
   {
     Serial.println("Sprite allocation failed: not enough memory");
   }
-  tft.fillScreen(TFT_BLACK);
+  tft.fillScreen(pal::GROUND);
   sleepInit(); // after tft.init(), which switches the backlight on
   fontsInit(frame); // the smooth fonts, loaded once and kept, see fonts.h
   eyesInit();
@@ -196,7 +197,7 @@ void loop()
       r = {0, 0, 320, 240};
     }
 
-    frame.fillRect(r.x, r.y, r.w, r.h, TFT_BLACK);
+    frame.fillRect(r.x, r.y, r.w, r.h, pal::GROUND);
     drawSceneBack(); // behind Steve
     if (!sleepCoversFace())
     {
@@ -278,7 +279,7 @@ void loop()
   // Not for the timer itself, or it would hide itself
   timerViewSetAside(answering || readingActive() || !sleepFaceFree());
   musicSetAside(answering || readingActive() || !sleepFaceFree());
-  gameSetAside(answering || readingActive() || !sleepFaceFree());
+  gameSetAside(answering || readingActive() , !sleepFaceFree());
 
   // at night his face is busy waking up first, so the thinking waits for it
   if (wantThinking && sleepFaceFree())

@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <TFT_eSPI.h>
 #include "colors.h"
+#include "fonts.h"
 #include "palette.h"
 #include "timer.h"
 #include "timerview.h"
@@ -13,14 +14,16 @@ static constexpr uint16_t PLAIN_BLUE = rgb565(120, 180, 240);
 static constexpr uint16_t FOCUS_GREEN = rgb565(110, 200, 95);
 static constexpr uint16_t HINT_GREY = rgb565(150, 150, 150);
 
-// the ring: as big as the screen allows, so Steve barely has to shrink to fit inside
+// the ring: a thin amber line on the track, with small Steve above the time inside it.
+// The amber is the time left, starting at 12 o'clock
 static const int RING_X = 160;
 static const int RING_Y = 120;
-static const int RING_R = 116;
-static const int RING_THICK = 6;
-static const int RING_TEXT_Y = 172;
-static const float RING_FACE_SCALE = 0.68f;
-static const int RING_FACE_OFFSET_Y = -12;
+static const int RING_R = 102;       // outer edge
+static const int RING_THICK = 5;
+static const int RING_TIME_Y = 140;  // top of the time
+static const int RING_LABEL_Y = 181; // top of "time's up" under it, at the end
+static const float RING_FACE_SCALE = 0.49f;
+static const int RING_FACE_OFFSET_Y = -20; // his middle at y 100
 
 // drawSmoothArc measures angles clockwise from 6 o'clock, so 12 o'clock is 180
 static const int TOP = 180;
@@ -29,8 +32,8 @@ static const int TOP = 180;
 static const Rect RING_BOX = {RING_X - RING_R - 2, RING_Y - RING_R - 2, 2 * RING_R + 4, 2 * RING_R + 4};
 
 // the middle of the ring: everywhere the small Steve can reach (glances, blinks, the
-// time's-up hop) plus the text. Most frames only this changes
-static const Rect MIDDLE_BOX = {58, 48, 204, 144};
+// time's-up hop) plus the time and its label. Most frames only this changes
+static const Rect MIDDLE_BOX = {86, 54, 148, 144};
 
 // time's up: wide eyes, a little hop every so often, and the words pulsing
 static const float ALERT_STRETCH = 1.1f;
@@ -40,24 +43,25 @@ static const int HOP_PX = 7;
 static const unsigned long PULSE_MS = 1200;
 static const unsigned long ALERT_MAX_MS = 30UL * 60 * 1000; // so a missed alert can't keep him up all night
 
-// beside the vine: a bit smaller and moved left, leaving the right side for the pot
+// focus: happy eyes across the top, the time in the bottom left, the plant in the bottom right
 static const float VINE_FACE_SCALE = 0.75f;
-static const int VINE_FACE_OFFSET_Y = -10;
-static const int VINE_SHIFT_X = -58;                   // his middle ends up at x 102
-static const int VINE_TEXT_X = CENTER_X + VINE_SHIFT_X; // the time sits under him
-static const int VINE_TEXT_Y = 186;
-static const int VINE_HINT_Y = 208;
+static const int VINE_FACE_OFFSET_Y = -53; // his middle at y 67
+static const int VINE_TEXT_X = 97;  // the middle of the column the time and its words sit in
+static const int VINE_TIME_Y = 142;  // top of the time
+static const int VINE_LABEL_Y = 181; // top of "focus" under it
+static const int VINE_END_Y = 148;   // "Break time!" takes the time's place
+static const int VINE_HINT_Y = 172;
 
-// his eyes stay on the vine's tip. Any further right than 26 and his right eye
-// would cross into the vine's box, which isn't pushed every frame
-static const float VINE_LOOK_X = 26;
-static const float LOOK_Y_MIN = -28, LOOK_Y_MAX = 22;
+// his eyes look down and right, at the plant
+static const float VINE_LOOK_X = 18;
+static const float LOOK_Y_MIN = 10, LOOK_Y_MAX = 18;
 
-// Steve and the text, everywhere he can reach in this layout, and the plant. They don't
-// overlap, so most frames only push the left one: the plant only changes once every few seconds
-static const Rect VINE_FACE_BOX = {0, 46, 200, 174};
-static const Rect VINE_BOX = {200, 4, 120, 196};
-static const Rect VINE_ALL = {0, 4, 320, 216};
+// Steve across the top, everywhere he can reach in this layout, and the plant. They don't
+// overlap, so most frames only push his box: the plant only changes once every few seconds,
+// the time once a second
+static const Rect VINE_FACE_BOX = {40, 6, 240, 120};
+static const Rect VINE_BOX = {200, 126, 120, 90};
+static const Rect VINE_ALL = {0, 6, 320, 210};
 
 static const unsigned long SETTLE_MS = 400; // a bit longer than his 300 ms resize
 
@@ -123,9 +127,11 @@ static float bloom = 0;
 static int slide = 0;
 static int pushedPx = -1, pushedBloom = -1, pushedSlide = -1;
 static bool vineChanged = true;
+static long pushedSecond = -1; // the focus time pushes the whole layout when it ticks over
 
 static bool nudgeMine = false; // the hop's nudge. Only hand it back once, other things use it too
 static bool gazeMine = false;
+static bool focusFace = false; // his happy focus face is on, ours to take back off
 
 static float clamp01(float v)
 {
@@ -220,6 +226,20 @@ static void goIdle()
     endEnding();
     onBreak = false;
     goTo(Stage::Idle);
+}
+
+// the happy face while he focuses with you. Taken back off when the layout goes, unless
+// it went because Steve's needed: then whatever needed him sets its own face
+static void focusFaceOff()
+{
+    if (focusFace)
+    {
+        if (!setAside && !endFace)
+        {
+            setExpression(NEUTRAL);
+        }
+        focusFace = false;
+    }
 }
 
 static void startTidy(float fromGrowth, float fromBloom)
@@ -322,6 +342,10 @@ static void changeLook(Look want)
         clearBox = unite(clearPending ? clearBox : Rect{0, 0, 0, 0}, VINE_ALL);
         clearPending = true;
     }
+        if (want != Look::Vine)
+    {
+        focusFaceOff();
+    }
 
     switch (want)
     {
@@ -342,7 +366,7 @@ static void changeLook(Look want)
         break;
     case Look::Vine:
         setFaceScale(VINE_FACE_SCALE, VINE_FACE_OFFSET_Y);
-        setFaceShift(VINE_SHIFT_X);
+        setFaceShift(0);
         break;
     }
 
@@ -350,6 +374,7 @@ static void changeLook(Look want)
     shownAt = millis();
     pushedSweep = -1; // nothing of the new look is on screen yet
     pushedPx = pushedBloom = pushedSlide = -1;
+    pushedSecond = -1;
 }
 
 // the time's-up hop. Once it isn't hopping, the nudge is handed back
@@ -444,20 +469,24 @@ static void updateVine()
         break;
     }
 
-    // his eyes follow the tip: up as it climbs, back down as it pulls in
+       // his eyes follow the tip: a little higher as it climbs, back down as it pulls in
     int tipX, tipY;
     vineTip(growth, tipX, tipY);
-    float lookY = (tipY - (CENTER_Y + VINE_FACE_OFFSET_Y)) / 2.5f;
+    float lookY = (tipY - (CENTER_Y + VINE_FACE_OFFSET_Y)) / 5.0f;
     lookY = lookY < LOOK_Y_MIN ? LOOK_Y_MIN : (lookY > LOOK_Y_MAX ? LOOK_Y_MAX : lookY);
     lookAt(VINE_LOOK_X, lookY);
 
-    // the plant only needs pushing when it's changed by a whole pixel, or a flower has
+    // the plant only needs pushing when it's changed by a whole pixel, or a flower has, and
+    // the time in the corner when its second ticks over
     int px = vineGrowthPx(growth);
     int bloomStep = (int)(bloom * 100);
-    vineChanged = !settled() || px != pushedPx || bloomStep != pushedBloom || slide != pushedSlide;
+    long second = stage == Stage::Vine ? (long)((timerRemainingMs() + 999) / 1000) : -2;
+    vineChanged = !settled() || px != pushedPx || bloomStep != pushedBloom || slide != pushedSlide ||
+                  second != pushedSecond;
     pushedPx = px;
     pushedBloom = bloomStep;
     pushedSlide = slide;
+    pushedSecond = second;
 }
 
 void updateTimerView()
@@ -503,6 +532,13 @@ void updateTimerView()
         endFace = true;
     }
 
+    // focusing: the happy face, from when the layout's up until it goes
+    if (shown == Look::Vine && stage == Stage::Vine && !focusFace)
+    {
+        setExpression(HAPPY);
+        focusFace = true;
+    }
+
     if (shown == Look::Ring)
     {
         updateRing();
@@ -514,57 +550,63 @@ void updateTimerView()
     applyNudge();
 }
 
-static void drawTime(int x, int y)
+// the time left, rounded up so it never shows 0:00 while still running
+static void timeText(char *out, size_t size)
 {
-    // rounded up, so it never shows 0:00 while still running
     unsigned long s = (timerRemainingMs() + 999) / 1000;
-    char text[16];
-    snprintf(text, sizeof(text), "%lu:%02lu", s / 60, s % 60);
-    frame.setFreeFont(&FreeSansBold12pt7b);
-    frame.setTextDatum(MC_DATUM);
-    frame.setTextColor(pal::TEXT);
-    frame.drawString(text, x, y);
+    snprintf(out, size, "%lu:%02lu", s / 60, s % 60);
+}
+
+// brightness pulsing between about half and full, for an ending's words
+static uint16_t pulse(uint16_t colour)
+{
+    float wave = 0.5f + 0.5f * cosf(2 * PI * ((millis() - endStart) % PULSE_MS) / PULSE_MS);
+    return frame.alphaBlend((uint8_t)(130 + 125 * wave), colour, pal::GROUND);
 }
 
 static void drawRing()
 {
     // drawn every frame even when only the middle is pushed: the frame's clear wipes the
     // parts of the ring that cross the middle box, and the sprite has to stay complete
-    frame.drawSmoothArc(RING_X, RING_Y, RING_R, RING_R - RING_THICK, 0, 360, TRACK, pal::GROUND);
+    const int inner = RING_R - RING_THICK + 1; // the library counts both edges
+    frame.drawSmoothArc(RING_X, RING_Y, RING_R, inner, 0, 360, pal::TRACK, pal::GROUND);
     if (sweep >= 360)
     {
-        frame.drawSmoothArc(RING_X, RING_Y, RING_R, RING_R - RING_THICK, 0, 360, PLAIN_BLUE, pal::GROUND);
+        frame.drawSmoothArc(RING_X, RING_Y, RING_R, inner, 0, 360, pal::AMBER, pal::GROUND);
     }
     else if (sweep > 0)
     {
-        // from 12 o'clock clockwise. Angles have to stay within 0 to 360, so an arc that
-        // passes 6 o'clock is drawn in two pieces
-        int end = TOP + sweep;
-        if (end <= 360)
-        {
-            frame.drawSmoothArc(RING_X, RING_Y, RING_R, RING_R - RING_THICK, TOP, end, PLAIN_BLUE, TRACK);
-        }
-        else
-        {
-            frame.drawSmoothArc(RING_X, RING_Y, RING_R, RING_R - RING_THICK, TOP, 360, PLAIN_BLUE, TRACK);
-            frame.drawSmoothArc(RING_X, RING_Y, RING_R, RING_R - RING_THICK, 0, end - 360, PLAIN_BLUE, TRACK);
-        }
+        // from 12 o'clock clockwise, with round ends. An end angle smaller than the start
+        // means it passes 6 o'clock, which the library splits into two pieces itself
+        frame.drawSmoothArc(RING_X, RING_Y, RING_R, inner, TOP, (TOP + sweep) % 360, pal::AMBER, pal::TRACK, true);
     }
 
+    // the time, or 0:00 pulsing once it's up, with a word under it
+    char text[16];
+    const char *label = nullptr;
+    uint16_t colour;
     if (stage == Stage::RingEnd)
     {
-        // brightness pulsing between about half and full
-        float wave = 0.5f + 0.5f * cosf(2 * PI * ((millis() - endStart) % PULSE_MS) / PULSE_MS);
-        uint16_t colour = frame.alphaBlend((uint8_t)(130 + 125 * wave), pal::TEXT, pal::GROUND);
-        frame.setFreeFont(&FreeSansBold12pt7b);
-        frame.setTextDatum(MC_DATUM);
-        frame.setTextColor(colour);
-        frame.drawString(onBreak ? "Break's over!" : "Time's up!", RING_X, RING_TEXT_Y);
+        snprintf(text, sizeof(text), "0:00");
+        label = onBreak ? "break's over" : "time's up";
+        colour = pulse(pal::AMBER);
     }
     else
     {
-        drawTime(RING_X, RING_TEXT_Y);
+        timeText(text, sizeof(text));
+        colour = pal::TEXT;
     }
+    frame.setTextDatum(TC_DATUM);
+    useFont(frame, Font::Numbers);
+    frame.setTextColor(colour, pal::GROUND);
+    frame.drawString(text, RING_X, RING_TIME_Y);
+    if (label != nullptr)
+    {
+        useFont(frame, Font::Label);
+        frame.setTextColor(pal::QUIET, pal::GROUND);
+        frame.drawString(label, RING_X, RING_LABEL_Y);
+    }
+    releaseFont(frame); // the other screens still draw with the old fontsonts
 }
 
 static void drawVineLook(Rect pushed)
@@ -580,24 +622,29 @@ static void drawVineLook(Rect pushed)
         drawVine(growth, bloom, slide);
     }
 
-    frame.setTextDatum(MC_DATUM);
-    if (stage == Stage::Vine)
+    frame.setTextDatum(TC_DATUM);
+        if (stage == Stage::Vine)
     {
-        drawTime(VINE_TEXT_X, VINE_TEXT_Y);
-        frame.setFreeFont(&FreeSansBold9pt7b);
-        frame.setTextColor(FOCUS_GREEN);
-        frame.drawString("focus", VINE_TEXT_X, VINE_HINT_Y);
+        char text[16];
+        timeText(text, sizeof(text));
+        useFont(frame, Font::Numbers);
+        frame.setTextColor(pal::TEXT, pal::GROUND);
+        frame.drawString(text, VINE_TEXT_X, VINE_TIME_Y);
+        useFont(frame, Font::Label);
+        frame.setTextColor(pal::AMBER, pal::GROUND); // amber means time
+        frame.drawString("focus", VINE_TEXT_X, VINE_LABEL_Y);
     }
     else if (stage == Stage::VineEnd)
     {
-        frame.setFreeFont(&FreeSansBold12pt7b);
-        frame.setTextColor(pal::TEXT);
-        frame.drawString("Break time!", VINE_TEXT_X, VINE_TEXT_Y);
-        frame.setFreeFont(&FreeSansBold9pt7b);
-        frame.setTextColor(HINT_GREY);
+        useFont(frame, Font::Title);
+        frame.setTextColor(pal::TEXT, pal::GROUND);
+        frame.drawString("Break time!", VINE_TEXT_X, VINE_END_Y);
+        useFont(frame, Font::Label);
+        frame.setTextColor(pal::QUIET, pal::GROUND);
         frame.drawString("tap for 5 min", VINE_TEXT_X, VINE_HINT_Y);
     }
     // nothing under him while it's being tidied away
+    releaseFont(frame);
 }
 
 void drawTimerView(Rect pushed)

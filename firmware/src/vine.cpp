@@ -2,54 +2,52 @@
 #include <TFT_eSPI.h>
 #include "colors.h"
 #include "vine.h"
+#include "palette.h"
 
 extern TFT_eSprite frame;
 
-static constexpr uint16_t POT = rgb565(196, 102, 62);
-static constexpr uint16_t RIM = rgb565(220, 128, 86);
-static constexpr uint16_t LIP = rgb565(238, 152, 108);      // the top edge of the rim, catching the light
-static constexpr uint16_t POT_INSIDE = rgb565(130, 64, 38); // the inside of the back wall, in shadow
-static constexpr uint16_t SOIL = rgb565(90, 60, 40);
-static constexpr uint16_t STEM = rgb565(90, 170, 80);
-static constexpr uint16_t LEAF = rgb565(110, 200, 95);
-static constexpr uint16_t LEAF_DARK = rgb565(80, 160, 70); // every other leaf, so neighbours don't blend together
-static constexpr uint16_t PETALS[] = {rgb565(240, 130, 160), rgb565(250, 190, 90), rgb565(170, 140, 240)};
-static constexpr uint16_t FLOWER_MIDDLE = rgb565(255, 235, 150);
+// the plant in the darker green, so it doesn't compete with his eyes. Every other leaf a
+// little dimmer, so neighbours don't blend together. Amber flowers: time's up, it bloomed
+static constexpr uint16_t STEM = pal::PLANT;
+static constexpr uint16_t LEAF = pal::PLANT;
+static constexpr uint16_t LEAF_DIM = rgb565(0x4D, 0x75, 0x4C); // PLANT at 80% on the ground
+static constexpr uint16_t PETALS = pal::AMBER;
+static constexpr uint16_t FLOWER_MIDDLE = pal::POT_RIM;
 
-// the pot sits in the bottom right corner. Seen from a little above, so the top of the
-// rim is an oval: the back of the lip shows above the soil, and the front is the rim's band
-static const int POT_X = 258;      // its middle
-static const int POT_BOTTOM = 196;
-static const int BODY_TOP = POT_BOTTOM - 22;
-static const int RIM_TOP = POT_BOTTOM - 30;  // the middle of the oval opening
+// a clay pot in the bottom right: a flat rim over a body that narrows toward the bottom
+static const int POT_X = 238;       // its middle
+static const int RIM_TOP = 177;
 static const int RIM_HALF_W = 23;
-static const int SOIL_Y = RIM_TOP + 1;       // height 0 of the vine: the middle of the soil
-static const int FULL_HEIGHT = 145;          // full grown, the tip is at y 22
+static const int RIM_H = 7;
+static const int BODY_TOP = RIM_TOP + RIM_H;
+static const int BODY_HALF_TOP = 20, BODY_HALF_BOTTOM = 15;
+static const int POT_BOTTOM = 208;
+static const int SOIL_Y = RIM_TOP + 2; // height 0 of the vine: just behind the rim
+static const int FULL_HEIGHT = 42;     // full grown, the tip is at y 137, its flower still under y 126
 
-// it winds side to side as it climbs: 16 px each way, one full wave about every 140 px.
-// The winding fades in over the first 28 px, so it comes straight up out of the middle of
-// the soil before it starts to wander
-static const float WIND_PX = 16;
-static const float WIND_SCALE = 22;
-static const float WIND_RAMP = 28;
+// it leans a little side to side as it climbs, fading in over the first 14 px, so it
+// comes straight up out of the pot before it starts to wander
+static const float WIND_PX = 3;
+static const float WIND_SCALE = 12;
+static const float WIND_RAMP = 14;
 
 static const int STEM_STEP = 3; // the stem is short straight pieces this tall
-static const int STEM_WIDTH = 4;
+static const int STEM_WIDTH = 3;
 
-// a leaf every 22 px of vine, alternating sides. Each one unfurls over the 18 px of
-// growth after the vine passes it, so they grow in instead of appearing
-static const int LEAF_FIRST = 18;
-static const int LEAF_GAP = 22;
-static const int LEAF_COUNT = (FULL_HEIGHT - LEAF_FIRST + LEAF_GAP - 1) / LEAF_GAP; // 6
-static const float LEAF_LEN = 20;
-static const float LEAF_UNFURL = 18;
+// a leaf every 13 px, alternating sides. Each one unfurls over the 10 px of growth after
+// the stem passes it, so they grow in instead of appearing
+static const int LEAF_FIRST = 12;
+static const int LEAF_GAP = 13;
+static const int LEAF_COUNT = (FULL_HEIGHT - LEAF_FIRST + LEAF_GAP - 1) / LEAF_GAP; // 3
+static const float LEAF_LEN = 15;
+static const float LEAF_UNFURL = 10;
 static const float LEAF_WIDTH = 0.34f; // half its width at the widest point, as a fraction of its length
 static const int LEAF_SIDES = 6;       // points along each edge of the leaf shape
 
 // flowers sit just past every other leaf's tip, plus a bigger one on top
-static const float FLOWER_R = 7;
+static const float FLOWER_R = 4;
 static const float TOP_FLOWER = 1.4f;
-static const float FLOWER_OUT_X = 16, FLOWER_OUT_Y = -6;
+static const float FLOWER_OUT_X = 12, FLOWER_OUT_Y = -5;
 static const float POP_STAGGER = 0.18f; // each flower starts this far into the bloom after the one below
 static const float POP_LENGTH = 0.3f;   // and takes this much of it to open
 
@@ -97,18 +95,11 @@ static void drawPot(int shiftX)
     int x = POT_X + shiftX;
 
     // the body narrows toward the bottom: a trapezoid as two triangles
-    frame.fillTriangle(x - 20, BODY_TOP, x + 20, BODY_TOP, x + 15, POT_BOTTOM, POT);
-    frame.fillTriangle(x - 20, BODY_TOP, x + 15, POT_BOTTOM, x - 15, POT_BOTTOM, POT);
+    frame.fillTriangle(x - BODY_HALF_TOP, BODY_TOP, x + BODY_HALF_TOP, BODY_TOP, x + BODY_HALF_BOTTOM, POT_BOTTOM, pal::POT);
+    frame.fillTriangle(x - BODY_HALF_TOP, BODY_TOP, x + BODY_HALF_BOTTOM, POT_BOTTOM, x - BODY_HALF_BOTTOM, POT_BOTTOM, pal::POT);
 
-    // the rim: a band in front, with the oval of its top edge on top of that, a shade lighter
-    // so the two read as separate faces
-    frame.fillRoundRect(x - RIM_HALF_W, RIM_TOP, 2 * RIM_HALF_W + 1, 9, 2, RIM);
-    frame.fillEllipse(x, RIM_TOP, RIM_HALF_W, 5, LIP);
-
-    // inside the lip: the shaded back wall, then the soil a pixel lower so a sliver
-    // of that wall shows above it. That sliver is what makes the pot read as a pot
-    frame.fillEllipse(x, RIM_TOP, RIM_HALF_W - 3, 3, POT_INSIDE);
-    frame.fillEllipse(x, SOIL_Y, RIM_HALF_W - 4, 2, SOIL);
+    // the rim in front, a shade darker, so the two read as separate pieces
+    frame.fillSmoothRoundRect(x - RIM_HALF_W, RIM_TOP, 2 * RIM_HALF_W, RIM_H, 2, pal::POT_RIM, pal::GROUND);
 }
 
 // a pointed oval from its base along an angle, drawn as a fan of triangles from the base.
@@ -163,11 +154,10 @@ static void drawFlower(float x, float y, float r, uint16_t colour)
 
 void drawVine(float growth, float bloom, int shiftX)
 {
-    drawPot(shiftX);
-
     float h = vineGrowthPx(growth);
     if (h <= 0)
     {
+        drawPot(shiftX);
         return;
     }
 
@@ -200,7 +190,7 @@ void drawVine(float growth, float bloom, int shiftX)
         float x = stemX(lh) + shiftX, y = stemY(lh);
         bool right = i % 2 == 0;
         // pointing up and out: 25 degrees above horizontal on either side
-        drawLeaf(x, y, LEAF_LEN * open, right ? -25 : 205, right ? LEAF : LEAF_DARK);
+        drawLeaf(x, y, LEAF_LEN * open, right ? -25 : 205, right ? LEAF : LEAF_DIM);
         if (!right)
         {
             flowerX[flowers] = x - FLOWER_OUT_X;
@@ -209,19 +199,20 @@ void drawVine(float growth, float bloom, int shiftX)
             flowers++;
         }
     }
-
+    // the pot over the bottom of the stem, so it grows out from behind the rim
+    drawPot(shiftX);
     if (bloom <= 0)
     {
         // still growing: a little curl at the tip, which the top flower covers later
         if (h < FULL_HEIGHT)
         {
-            float cx = stemX(h) + shiftX, cy = stemY(h) - 4;
-            float px = cx + 6 * cosf(150 * PI / 180), py = cy + 6 * sinf(150 * PI / 180);
+            float cx = stemX(h) + shiftX, cy = stemY(h) - 3;
+            float px = cx + 4 * cosf(150 * PI / 180), py = cy + 4 * sinf(150 * PI / 180);
             for (int deg = 180; deg <= 420; deg += 30)
             {
                 float a = deg * PI / 180;
-                float nx = cx + 6 * cosf(a), ny = cy + 6 * sinf(a);
-                frame.drawWideLine(px, py, nx, ny, 3, STEM);
+                float nx = cx + 4 * cosf(a), ny = cy + 4 * sinf(a);
+                frame.drawWideLine(px, py, nx, ny, 2, STEM);
                 px = nx;
                 py = ny;
             }
@@ -243,6 +234,6 @@ void drawVine(float growth, float bloom, int shiftX)
         {
             continue;
         }
-        drawFlower(flowerX[n], flowerY[n], FLOWER_R * flowerSize[n] * easeOutBack(t), PETALS[n % 3]);
+        drawFlower(flowerX[n], flowerY[n], FLOWER_R * flowerSize[n] * easeOutBack(t), PETALS);
     }
 }

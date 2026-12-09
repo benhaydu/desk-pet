@@ -15,12 +15,6 @@ static const Rect SCENE_AREA = {REGION_X, 0, REGION_W, REGION_Y + REGION_H};
 
 
 static constexpr uint16_t RAIN_BLUE = rgb565(55, 138, 221);
-static constexpr uint16_t UMBRELLA_RED = rgb565(226, 75, 74);
-static constexpr uint16_t UMBRELLA_WHITE = rgb565(241, 239, 232);
-static constexpr uint16_t RIB_RED = rgb565(163, 45, 45);
-static constexpr uint16_t FINIAL_GREY = rgb565(211, 209, 199);
-static constexpr uint16_t SHAFT_GREY = rgb565(180, 178, 169);
-static constexpr uint16_t HANDLE_BROWN = rgb565(133, 79, 11);
 static constexpr uint16_t SUN_YELLOW = rgb565(250, 199, 117);
 static constexpr uint16_t CLOUD_LIGHT = rgb565(211, 209, 199);
 static constexpr uint16_t CLOUD_MID = rgb565(180, 178, 169);
@@ -57,22 +51,6 @@ static float hash01(uint32_t n)
     n ^= n >> 15;
     return (n & 0xFFFF) / 65535.0f;
 }
-
-// a point along a curve from a to b that bends toward c, u goes 0..1
-static Pt bezier(Pt a, Pt c, Pt b, float u)
-{
-    float v = 1 - u;
-    return {v * v * a.x + 2 * v * u * c.x + u * u * b.x,
-            v * v * a.y + 2 * v * u * c.y + u * u * b.y};
-}
-
-// any four-sided shape is two triangles
-static void fillQuad(Pt a, Pt b, Pt c, Pt d, uint16_t color)
-{
-    frame.fillTriangle(a.x, a.y, b.x, b.y, c.x, c.y, color);
-    frame.fillTriangle(a.x, a.y, c.x, c.y, d.x, d.y, color);
-}
-
 // a puffy cloud from four circles and a flat bottom, s scales it
 static void drawCloud(float x, float y, float s, uint16_t color)
 {
@@ -96,131 +74,98 @@ static void drawRainDrops(unsigned long t, int count, int speed, float slant, in
     }
 }
 
-// rain: smaller eyes tucked under an umbrella
+// rain: a small dark cloud raining on him, his outer lids down a little, and a puddle
+// rippling under him. Mostly dark: the only colour is his eyes and the rain
 
-static const Pt APEX = {160, 40};
-static const int RIBS = 6;         // so 6 panels, 7 rib ends
-static const float SPAN = 104;     // half the canopy's width
-static const float EDGE_Y = 98;    // where the outer rib ends sit
-static const float EDGE_LIFT = 10; // the middle rib ends sit a bit higher
-static const int STEPS = 5;        // straight pieces per curve, more = smoother
+static const Expression RAIN_SAD = {0, 18, 0}; // the outer corners of his eyes drop, a touch sad
+// smaller and a bit lower, to make room for the cloud. Sized so even a full glance up or down
+// stays between the cloud and the headline strip: 120 + 12 +/- (30 + 45) * 0.75 is y 76 to 188
+static const float RAIN_FACE_SCALE = 0.75f;
+static const int RAIN_FACE_OFFSET_Y = 12;
 
-static const int DROPS = 26;
-static const int DROP_LEN = 9;
-static const int DROP_SPEED = 150; // px per second
-static const int FALL_H = 190;     // drops fall from the top to just above the headline
+static const Pt CLOUD_MID_PT = {160, 40};
+static const int CLOUD_HALF_W = 95; // a little wider than his eyes, so the rain covers all of him
+static const int RAIN_DROPS = 12;
+static const int RAIN_DROP_LEN = 10;
+static const int RAIN_SPEED = 150;      // px per second
+static const int RAIN_TOP = 60;         // drops start up inside the cloud, so they slide out of it
+static const int RAIN_BOTTOM = 182;     // and land in the puddle
+static const int RAIN_LEFT = CLOUD_MID_PT.x - CLOUD_HALF_W + 12; // the cloud's width, less
+static const int RAIN_RIGHT = CLOUD_MID_PT.x + CLOUD_HALF_W - 8;  // its rounded ends
 
-// where rib i ends, spread along a shallow arc
-static Pt ribEnd(int i)
-{
-    float a = PI - i * PI / RIBS;
-    return {APEX.x + cosf(a) * SPAN, EDGE_Y - sinf(a) * EDGE_LIFT};
-}
-
-// a rib bulges outward a little on its way down from the top
-static Pt ribControl(Pt end)
-{
-    return {end.x + (APEX.x - end.x) * 0.15f, APEX.y + 4};
-}
-
-static void drawUmbrellaDrops(unsigned long t)
-{
-    for (int i = 0; i < DROPS; i++)
-    {
-        int x = SCENE_AREA.x + hash01(i) * SCENE_AREA.w;
-        // each drop starts at its own height, then they all fall at the same speed
-        int y = (t * DROP_SPEED / 1000 + (int)(hash01(i + 100) * FALL_H)) % FALL_H;
-
-        // under the canopy it's dry, the umbrella hides the ones above it
-        bool underCanopy = x > APEX.x - SPAN && x < APEX.x + SPAN && y + DROP_LEN > EDGE_Y - EDGE_LIFT;
-        if (underCanopy)
-        {
-            continue;
-        }
-        // two lines side by side, one pixel looked too thin
-        frame.drawLine(x, y, x - 2, y + DROP_LEN, RAIN_BLUE);
-        frame.drawLine(x + 1, y, x - 1, y + DROP_LEN, RAIN_BLUE);
-    }
-}
-
-static void drawUmbrella()
-{
-    // shaft first so the canopy covers its top
-    frame.fillRect(APEX.x - 1, APEX.y, 3, 128, SHAFT_GREY);
-
-    // J-shaped handle: a short straight bit, then half a circle made of dots
-    frame.fillRect(APEX.x - 2, 160, 5, 12, HANDLE_BROWN);
-    for (int k = 0; k <= 10; k++)
-    {
-        float a = k * PI / 10;
-        frame.fillCircle(APEX.x + 9 - 9 * cosf(a), 172 + 9 * sinf(a), 2, HANDLE_BROWN);
-    }
-
-    // sample every rib once, panels and rib lines both use the same points
-    Pt rib[RIBS + 1][STEPS + 1];
-    for (int i = 0; i <= RIBS; i++)
-    {
-        Pt end = ribEnd(i);
-        Pt ctrl = ribControl(end);
-        for (int k = 0; k <= STEPS; k++)
-        {
-            rib[i][k] = bezier(APEX, ctrl, end, k / (float)STEPS);
-        }
-    }
-
-    for (int i = 0; i < RIBS; i++)
-    {
-        uint16_t color = (i % 2 == 0) ? UMBRELLA_WHITE : UMBRELLA_RED;
-
-        // fill the panel between rib i and rib i + 1, one strip at a time
-        for (int k = 0; k < STEPS; k++)
-        {
-            fillQuad(rib[i][k], rib[i][k + 1], rib[i + 1][k + 1], rib[i + 1][k], color);
-        }
-
-        // the panel's bottom edge curves up between rib ends, so cut that bit back out
-        Pt a = rib[i][STEPS];
-        Pt b = rib[i + 1][STEPS];
-        Pt dip = {(a.x + b.x) / 2, min(a.y, b.y) - 12};
-        Pt prev = a;
-        for (int k = 1; k <= STEPS; k++)
-        {
-            Pt next = bezier(a, dip, b, k / (float)STEPS);
-            frame.fillTriangle(a.x, a.y, prev.x, prev.y, next.x, next.y, pal::GROUND);
-            prev = next;
-        }
-    }
-
-    // rib lines over the panels
-    for (int i = 0; i <= RIBS; i++)
-    {
-        for (int k = 0; k < STEPS; k++)
-        {
-            frame.drawLine(rib[i][k].x, rib[i][k].y, rib[i][k + 1].x, rib[i][k + 1].y, RIB_RED);
-        }
-    }
-
-    // the little knob on top
-    frame.fillCircle(APEX.x, APEX.y - 6, 4, FINIAL_GREY);
-}
+static const Pt PUDDLE = {160, 186};
+static const float PUDDLE_RX = 90, PUDDLE_RY = 5;
+static const uint8_t PUDDLE_FILL_ALPHA = 40; // just a hint of blue on the ground
+static const unsigned long RIPPLE_MS = 1600; // one ring spreading out to the puddle's edge
+static const int RIPPLE_RINGS = 2;           // half a cycle apart
 
 static void rainBegin()
 {
-    setFaceScale(0.62f, 20); // smaller and lower, so the umbrella covers him
+    setFaceScale(RAIN_FACE_SCALE, RAIN_FACE_OFFSET_Y);
+    setExpression(RAIN_SAD);
 }
 
 static void rainEnd()
 {
     setFaceScale(1.0f, 0);
+    setExpression(NEUTRAL);
 }
 
-static void rainFront(unsigned long t)
+// a ring lying flat on the puddle, as short smooth line pieces. The colour is worked out
+// against the puddle once, so a faint ring is just a darker blue, no real transparency.
+// The soft edges blend into the puddle's colour too, so rings crossing don't cut dark gaps
+static void flatRing(Pt c, float rx, float ry, uint8_t alpha, uint16_t under)
 {
-    drawUmbrellaDrops(t); // first, so the canopy hides the ones falling onto it
-    drawUmbrella();
+    uint16_t colour = frame.alphaBlend(alpha, pal::RAIN, under);
+    const int pieces = 28;
+    float px = c.x + rx, py = c.y;
+    for (int k = 1; k <= pieces; k++)
+    {
+        float a = k * 2 * PI / pieces;
+        float nx = c.x + rx * cosf(a), ny = c.y + ry * sinf(a);
+        frame.drawWideLine(px, py, nx, ny, 1.5f, colour, under);
+        px = nx;
+        py = ny;
+    }
 }
 
-// sun: overhead, with straight beams fanning down behind him
+// behind him, so his eyes are in front of the rain falling past them
+static void rainBack(unsigned long t)
+{
+    // the drops: each starts at its own height and they all fall at the same speed, a little
+    // slanted, like the mockup's. A drop near the bottom fades, so it sinks into the puddle
+    const int fall = RAIN_BOTTOM - RAIN_TOP;
+    for (int i = 0; i < RAIN_DROPS; i++)
+    {
+        float x = RAIN_LEFT + hash01(i + 7) * (RAIN_RIGHT - RAIN_LEFT);
+        int y = RAIN_TOP + (int)((t * RAIN_SPEED / 1000 + (int)(hash01(i + 300) * fall)) % fall);
+        float left = 1 - (y - RAIN_TOP) / (float)fall; // 1 at the cloud, 0 at the puddle
+        uint8_t alpha = left > 0.25f ? 255 : (uint8_t)(255 * left / 0.25f);
+        uint16_t colour = frame.alphaBlend(alpha, pal::RAIN, pal::GROUND);
+        frame.drawWideLine(x, y, x - 2.5f, y + RAIN_DROP_LEN, 2, colour, pal::GROUND);
+    }
+
+    // the cloud, drawn after the drops so it hides them until they fall out of it. Four
+    // round puffs over a flat, rounded bottom. No background colour given, so where puffs
+    // overlap their soft edges blend into each other instead of into the ground
+    frame.fillSmoothCircle(CLOUD_MID_PT.x - 54, CLOUD_MID_PT.y + 10, 22, pal::CLOUD);
+    frame.fillSmoothCircle(CLOUD_MID_PT.x - 20, CLOUD_MID_PT.y - 1, 28, pal::CLOUD);
+    frame.fillSmoothCircle(CLOUD_MID_PT.x + 18, CLOUD_MID_PT.y - 5, 30, pal::CLOUD);
+    frame.fillSmoothCircle(CLOUD_MID_PT.x + 54, CLOUD_MID_PT.y + 9, 22, pal::CLOUD);
+    frame.fillSmoothRoundRect(CLOUD_MID_PT.x - CLOUD_HALF_W, CLOUD_MID_PT.y + 6, CLOUD_HALF_W * 2, 28, 14, pal::CLOUD);
+
+    // the puddle: a dim pool with a faint rim, and rings spreading out from the middle as
+    // the drops land
+    uint16_t pool = frame.alphaBlend(PUDDLE_FILL_ALPHA, pal::RAIN, pal::GROUND);
+    frame.fillEllipse(PUDDLE.x, PUDDLE.y, PUDDLE_RX, PUDDLE_RY, pool);
+    flatRing(PUDDLE, PUDDLE_RX, PUDDLE_RY, 110, pool);
+    for (int r = 0; r < RIPPLE_RINGS; r++)
+    {
+        float p = ((t + r * RIPPLE_MS / RIPPLE_RINGS) % RIPPLE_MS) / (float)RIPPLE_MS; // 0 to 1
+        float rx = 10 + (PUDDLE_RX - 14) * p;
+        flatRing(PUDDLE, rx, rx * PUDDLE_RY / PUDDLE_RX, (uint8_t)(150 * (1 - p)), pool);
+    }
+}
 
 static const Pt SUN = {160, 36};
 static const int SUN_R = 18;
@@ -545,7 +490,7 @@ struct Scene
 
 // names have to match the server's Scene list exactly
 static const Scene SCENES[] = {
-    {"rain", rainBegin, rainEnd, nullptr, rainFront, SCENE_AREA},
+    {"rain", rainBegin, rainEnd, rainBack, nullptr, SCENE_AREA},
     {"sun", sunBegin, sunEnd, sunBack, nullptr, SCENE_AREA},
     {"cloud", nullptr, cloudEnd, nullptr, cloudFront, SCENE_AREA},
     {"snow", nullptr, snowEnd, nullptr, snowFront, SCENE_AREA},

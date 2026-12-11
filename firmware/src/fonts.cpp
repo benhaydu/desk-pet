@@ -82,6 +82,10 @@ void useFont(TFT_eSPI &target, Font font)
     {
         return;
     }
+    // the library wraps smooth text that runs off the right edge onto the next line at x 0,
+    // where the old fonts were just cut off. Text half off the screen, like the ticker sliding
+    // in, would show up again at the bottom left
+    target.setTextWrap(false, false);
     if (target.fontLoaded && target.gFont.gArray == c.metrics.gArray)
     {
         return; // already the one in use

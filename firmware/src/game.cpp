@@ -5,6 +5,7 @@
 #include "colors.h"
 #include "palette.h"
 #include "eyes.h"
+#include "fonts.h"
 #include "game.h"
 #include "timer.h"
 #include "timerview.h"
@@ -31,24 +32,23 @@ static const unsigned long GOAL_MS = 10000;
 static const unsigned long FG_KICK_MS = 1500;
 static const unsigned long WIN_MS = 8000;
 static const unsigned long SUMMARY_MS = 8000;
-static const unsigned long DROP_MS = 450;       // the big word dropping in
-static const unsigned long DOOR_MS = 350;       // each takeover opens from the middle and closes back into it
+static const unsigned long DROP_MS = 450;          // the big word dropping in
+static const unsigned long DOOR_MS = 350;          // each takeover opens from the middle and closes back into it
 static const unsigned long PENDING_MAX_MS = 90000; // a celebration that waited longer than this is old news
 
 static const int DEFAULT_DELAY_S = 45;
 static const int MAX_DELAY_S = 300; // the most the server's /game accepts
 
 // colours. The ice and the parade are the two looks, everything else comes from the teams
-static constexpr uint16_t TICKER_LINE = rgb565(40, 48, 64); // a hairline above the crawl, nothing more
 static constexpr uint16_t ICE = rgb565(10, 26, 58);
-static constexpr uint16_t ICE_HI = rgb565(22, 50, 104);    // the pulse while the light spins
+static constexpr uint16_t ICE_HI = rgb565(22, 50, 104); // the pulse while the light spins
 static constexpr uint16_t LINE_BLUE = rgb565(31, 61, 120);
 static constexpr uint16_t LINE_RED = rgb565(70, 30, 48);
 static constexpr uint16_t LIGHT_BASE = rgb565(68, 68, 68);
 static constexpr uint16_t PUCK = rgb565(17, 17, 17);
 static constexpr uint16_t PUCK_EDGE = rgb565(120, 130, 140);
 static constexpr uint16_t NIGHT = rgb565(7, 20, 54);       // behind the Toronto skyline
-static constexpr uint16_t NOLA_NIGHT = rgb565(20, 12, 38);  // behind the New Orleans one
+static constexpr uint16_t NOLA_NIGHT = rgb565(20, 12, 38); // behind the New Orleans one
 static constexpr uint16_t NOLA_CITY = rgb565(82, 48, 132);
 static constexpr uint16_t PURPLE = rgb565(27, 16, 48);
 static constexpr uint16_t PURPLE_HI = rgb565(42, 23, 72);
@@ -119,9 +119,9 @@ static TeamGame showGame;
 static unsigned long showStart = 0;
 static bool clearPending = false;
 
-static GameState latest = {};  // the last good answer, for the ticker
-static bool aside = false;  // something needs his face and the band
-static bool asleep = false; // asleep or waking: celebrations wait, the ticker doesn't
+static GameState latest = {}; // the last good answer, for the ticker
+static bool aside = false;    // something needs his face and the band
+static bool asleep = false;   // asleep or waking: celebrations wait, the ticker doesn't
 
 // a focus timer: nothing interrupts it, and a summary of the games comes after
 static bool inFocus = false;
@@ -131,12 +131,12 @@ static bool summaryDue = false;
 
 // the crawl. It keeps moving while something else has the band, so it carries on from where
 // it would have been rather than restarting
-static GameState crawlGames = {};      // what it's showing: the latest games, or the last ones while it leaves
-static bool crawlOn = false;           // on its way in, crawling, or on its way out
-static bool crawlEnding = false;       // the games are gone, the copies on screen are leaving
+static GameState crawlGames = {}; // what it's showing: the latest games, or the last ones while it leaves
+static bool crawlOn = false;      // on its way in, crawling, or on its way out
+static bool crawlEnding = false;  // the games are gone, the copies on screen are leaving
 static unsigned long crawlStart = 0;
-static float crawlStopAt = 0;          // how far it had gone when the games went
-static bool crawlHidden = false;       // something else is using the band for now
+static float crawlStopAt = 0;    // how far it had gone when the games went
+static bool crawlHidden = false; // something else is using the band for now
 static bool crawlWasDrawn = false;
 static Rect extra = {0, 0, 0, 0};
 static bool extraPending = false;
@@ -155,7 +155,7 @@ struct TeamLogos
     uint16_t *big;
     bool smallOk, bigOk;
     bool smallTried, bigTried;
-    int fails;             // a failed download is tried again a minute later, a few times
+    int fails; // a failed download is tried again a minute later, a few times
     unsigned long retryAt;
     unsigned long usedAt;
 };
@@ -278,10 +278,14 @@ static const char *scoreName(ScoreKind k)
 {
     switch (k)
     {
-    case ScoreKind::Goal: return "goal";
-    case ScoreKind::Touchdown: return "touchdown";
-    case ScoreKind::FieldGoal: return "field goal";
-    default: return "none";
+    case ScoreKind::Goal:
+        return "goal";
+    case ScoreKind::Touchdown:
+        return "touchdown";
+    case ScoreKind::FieldGoal:
+        return "field goal";
+    default:
+        return "none";
     }
 }
 
@@ -289,13 +293,20 @@ static const char *eventName(Event e)
 {
     switch (e)
     {
-    case Event::FirstLook: return "first look";
-    case Event::OurScore: return "our score";
-    case Event::TheirScore: return "their score";
-    case Event::Correction: return "correction";
-    case Event::Win: return "win";
-    case Event::Loss: return "loss";
-    default: return "nothing";
+    case Event::FirstLook:
+        return "first look";
+    case Event::OurScore:
+        return "our score";
+    case Event::TheirScore:
+        return "their score";
+    case Event::Correction:
+        return "correction";
+    case Event::Win:
+        return "win";
+    case Event::Loss:
+        return "loss";
+    default:
+        return "nothing";
     }
 }
 
@@ -535,6 +546,7 @@ static void drawLogo(const char *league, const char *abbr, uint16_t colour, int 
 
     uint16_t c = colour == 0 ? NO_COLOUR : colour;
     frame.fillSmoothCircle(cx, cy, r, c, bg);
+    releaseFont(frame);                    // a smooth font in use would win over the badge's font
     frame.setTextFont(size >= 40 ? 2 : 1); // the small built-in fonts fit three letters in a badge
     frame.setTextColor(brightness(c) > 0.6f ? TFT_BLACK : TFT_WHITE);
     frame.setTextDatum(MC_DATUM);
@@ -648,9 +660,7 @@ static void drawSkyline(unsigned long e, uint16_t colour)
     int base = 240 + (int)(70 * (1 - easeOut(e / 900.0f)));
     // {x, width, height} of each building, left to right
     static const int16_t BUILDINGS[][3] = {
-        {0, 24, 14}, {24, 20, 22}, {44, 20, 17}, {64, 14, 28}, {78, 24, 19}, {102, 16, 30},
-        {118, 28, 21}, {146, 24, 10}, {170, 28, 21}, {198, 16, 30}, {214, 26, 22}, {240, 20, 27},
-        {260, 28, 18}, {288, 32, 24}};
+        {0, 24, 14}, {24, 20, 22}, {44, 20, 17}, {64, 14, 28}, {78, 24, 19}, {102, 16, 30}, {118, 28, 21}, {146, 24, 10}, {170, 28, 21}, {198, 16, 30}, {214, 26, 22}, {240, 20, 27}, {260, 28, 18}, {288, 32, 24}};
     for (auto &b : BUILDINGS)
     {
         frame.fillRect(b[0], base - b[2], b[1], b[2], colour);
@@ -667,8 +677,7 @@ static void drawNolaSkyline(unsigned long e, uint16_t colour)
 {
     int base = 240 + (int)(70 * (1 - easeOut(e / 900.0f)));
     static const int16_t BUILDINGS[][3] = {
-        {0, 22, 26}, {22, 18, 40}, {40, 24, 30}, {64, 16, 52}, {80, 22, 34}, {212, 20, 46},
-        {232, 24, 32}, {256, 16, 58}, {272, 22, 36}, {294, 26, 28}};
+        {0, 22, 26}, {22, 18, 40}, {40, 24, 30}, {64, 16, 52}, {80, 22, 34}, {212, 20, 46}, {232, 24, 32}, {256, 16, 58}, {272, 22, 36}, {294, 26, 28}};
     for (auto &b : BUILDINGS)
     {
         frame.fillRect(b[0], base - b[2], b[1], b[2], colour);
@@ -896,31 +905,44 @@ static void drawWin(unsigned long e, const TeamGame &g)
     line(text, &FreeSansBold12pt7b, 138, GREY);
 }
 
+// the summary: one card per game that changed while the timer ran
+static const int CARD_X = 16, CARD_W = 288, CARD_H = 50, CARD_R = 8;
+static const int CARD_TOP = 82, CARD_STEP = 58; // 8 px between the two cards
+
 static void drawSummary()
 {
-    frame.fillRect(0, 0, 320, 240, TFT_BLACK);
-    eyesWide(14, 26, 34, STEVE_EYE, TFT_BLACK);
-    line("While you focused", &FreeSansBold9pt7b, 72, DIM);
+    frame.fillRect(0, 0, 320, 240, pal::GROUND);
+    eyesWide(14, 26, 34, STEVE_EYE, pal::GROUND);
+    frame.setTextDatum(TC_DATUM);
+    useFont(frame, Font::Label);
+    frame.setTextColor(pal::AMBER, pal::GROUND); // amber is time, and this is about the timer
+    frame.drawString("While you focused", 160, 60);
 
     for (int i = 0; i < missedCount; i++)
     {
         const TeamGame &g = missed[i];
-        int y = 96 + i * 60;
-        frame.fillRect(20, y, 4, 40, isSaints(g) ? GOLD : bright(g.usColor)); // the team's colour marks the row
-        drawLogo(g.league, g.us, g.usColor, 48, y + 20, LOGO_SMALL, TFT_BLACK);
+        int y = CARD_TOP + i * CARD_STEP;
+        int mid = y + CARD_H / 2;
+        frame.fillSmoothRoundRect(CARD_X, y, CARD_W, CARD_H, CARD_R, pal::TRACK, pal::GROUND);
+        // the team's colour marks the card, a short bar just inside its left edge
+        uint16_t team = isSaints(g) ? GOLD : bright(g.usColor);
+        frame.fillSmoothRoundRect(CARD_X + 8, y + 12, 4, CARD_H - 24, 2, team, pal::TRACK);
+
+        drawLogo(g.league, g.us, g.usColor, CARD_X + 34, mid, LOGO_SMALL, pal::TRACK);
         char text[16];
         snprintf(text, sizeof(text), "%d - %d", g.usScore, g.themScore);
-        frame.setFreeFont(&FreeSansBold12pt7b);
         frame.setTextDatum(ML_DATUM);
-        frame.setTextColor(TFT_WHITE);
-        frame.drawString(text, 70, y + 20);
-        int after = 70 + frame.textWidth(text) + 20;
-        drawLogo(g.league, g.them, g.themColor, after, y + 20, LOGO_SMALL, TFT_BLACK);
-        frame.setFreeFont(&FreeSansBold9pt7b);
+        useFont(frame, Font::Title);
+        frame.setTextColor(pal::TEXT, pal::TRACK);
+        frame.drawString(text, CARD_X + 54, mid);
+        int after = CARD_X + 54 + frame.textWidth(text) + 22;
+        drawLogo(g.league, g.them, g.themColor, after, mid, LOGO_SMALL, pal::TRACK);
         frame.setTextDatum(MR_DATUM);
-        frame.setTextColor(GREY);
-        frame.drawString(g.live ? g.detail : "Final", 300, y + 20);
+        useFont(frame, Font::Label);
+        frame.setTextColor(pal::QUIET, pal::TRACK);
+        frame.drawString(g.live ? g.detail : "Final", CARD_X + CARD_W - 14, mid);
     }
+    releaseFont(frame);
 }
 
 // the crawl
@@ -942,10 +964,11 @@ static int crawlItem(const TeamGame &g, int x, bool draw)
     const int mid = TICKER_Y + TICKER_H / 2 + 1;
     char score[16];
     snprintf(score, sizeof(score), "%d - %d", g.usScore, g.themScore);
-    frame.setFreeFont(&FreeSansBold12pt7b);
+    useFont(frame, Font::Title);
     int scoreW = frame.textWidth(score);
-    frame.setFreeFont(&FreeSansBold9pt7b);
+    useFont(frame, Font::Label);
     int detailW = frame.textWidth(g.detail);
+    releaseFont(frame);
     int width = LOGO_SMALL + 8 + scoreW + 8 + LOGO_SMALL + 12 + detailW + CRAWL_GAP;
     if (!draw || x > 320 || x + width < 0)
     {
@@ -954,19 +977,20 @@ static int crawlItem(const TeamGame &g, int x, bool draw)
 
     drawLogo(g.league, g.us, g.usColor, x + LOGO_SMALL / 2, mid - 1, LOGO_SMALL, pal::GROUND);
     x += LOGO_SMALL + 8;
-    frame.setFreeFont(&FreeSansBold12pt7b);
     frame.setTextDatum(ML_DATUM);
-    frame.setTextColor(pal::TEXT);
+    useFont(frame, Font::Title);
+    frame.setTextColor(pal::TEXT, pal::GROUND);
     frame.drawString(score, x, mid);
     x += scoreW + 8;
     drawLogo(g.league, g.them, g.themColor, x + LOGO_SMALL / 2, mid - 1, LOGO_SMALL, pal::GROUND);
     x += LOGO_SMALL + 12;
-    frame.setFreeFont(&FreeSansBold9pt7b);
-    frame.setTextDatum(ML_DATUM);
-    frame.setTextColor(GREY);
+    frame.setTextDatum(ML_DATUM); // the badge's letters set their own datum
+    useFont(frame, Font::Label);
+    frame.setTextColor(pal::QUIET, pal::GROUND);
     frame.drawString(g.detail, x, mid);
+    releaseFont(frame);
     x += detailW + CRAWL_GAP / 2;
-    frame.fillSmoothCircle(x, mid - 1, 2, DIM, pal::GROUND); // a small dot between games
+    frame.fillSmoothCircle(x, mid - 1, 2, pal::QUIET, pal::GROUND); // a small dot between games
     return width;
 }
 
@@ -1001,7 +1025,7 @@ static void drawCrawl()
     {
         return;
     }
-    frame.fillRect(0, TICKER_Y, 320, 1, TICKER_LINE);
+    frame.fillRect(0, TICKER_Y, 320, 1, pal::TRACK);
 
     // copy k starts at 320 - travelled + k * w: the first came in from the right edge and each
     // after it follows on. While leaving, no new copies join the end
@@ -1025,10 +1049,14 @@ static unsigned long showLength(Show s)
 {
     switch (s)
     {
-    case Show::Win: return WIN_MS;
-    case Show::Summary: return SUMMARY_MS;
-    case Show::FieldGoal: return GOAL_MS + FG_KICK_MS - KICK_MS;
-    default: return GOAL_MS;
+    case Show::Win:
+        return WIN_MS;
+    case Show::Summary:
+        return SUMMARY_MS;
+    case Show::FieldGoal:
+        return GOAL_MS + FG_KICK_MS - KICK_MS;
+    default:
+        return GOAL_MS;
     }
 }
 
@@ -1125,7 +1153,9 @@ void gameResult(const GameState &g)
         }
         else if (c.event == Event::OurScore && c.score != ScoreKind::None)
         {
-            queueShow(c.score == ScoreKind::Goal ? Show::Goal : c.score == ScoreKind::Touchdown ? Show::Touchdown : Show::FieldGoal, t);
+            queueShow(c.score == ScoreKind::Goal ? Show::Goal : c.score == ScoreKind::Touchdown ? Show::Touchdown
+                                                                                                : Show::FieldGoal,
+                      t);
         }
     }
 
@@ -1247,7 +1277,6 @@ void updateGame()
     }
 }
 
-
 // the takeover, opening from the middle like a pair of doors and closing back into it at the
 // end. Outside the doors is whatever main drew underneath, so they open from Steve's normal
 // screen and close back onto it
@@ -1273,12 +1302,23 @@ static void drawShow(unsigned long e)
     frame.setViewport(x, 0, w, 240, false); // false: keep drawing in screen coordinates, just clipped
     switch (showing)
     {
-    case Show::Goal: drawGoal(e, showGame); break;
-    case Show::Touchdown: drawTouchdown(e, showGame); break;
-    case Show::FieldGoal: drawFieldGoal(e, showGame); break;
-    case Show::Win: drawWin(e, showGame); break;
-    case Show::Summary: drawSummary(); break;
-    default: break;
+    case Show::Goal:
+        drawGoal(e, showGame);
+        break;
+    case Show::Touchdown:
+        drawTouchdown(e, showGame);
+        break;
+    case Show::FieldGoal:
+        drawFieldGoal(e, showGame);
+        break;
+    case Show::Win:
+        drawWin(e, showGame);
+        break;
+    case Show::Summary:
+        drawSummary();
+        break;
+    default:
+        break;
     }
     frame.resetViewport();
 

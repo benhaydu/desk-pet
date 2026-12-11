@@ -34,6 +34,9 @@ FONTS = [
     ("FONT_NUMBERS", "SpaceGrotesk-Medium.ttf", 36, NUMBERS, True),
     ("FONT_TITLE", "Inter-SemiBold.ttf", 17, ASCII, False),
     ("FONT_LABEL", "Inter-Medium.ttf", 12, ASCII, True),
+    ("FONT_HEADLINE", "Inter-SemiBold.ttf", 36, ASCII, False),
+    ("FONT_HEADLINE_MID", "Inter-SemiBold.ttf", 28, ASCII, False),
+    ("FONT_HEADLINE_SMALL", "Inter-SemiBold.ttf", 20, ASCII, False),
 ]
 
 PER_LINE = 20

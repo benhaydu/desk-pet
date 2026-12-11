@@ -16,7 +16,8 @@ struct Loaded
     bool ready;
 };
 
-static const uint8_t *const SOURCES[] = {FONT_NUMBERS, FONT_TITLE, FONT_LABEL}; // in Font's order
+// in Font's order
+static const uint8_t *const SOURCES[] = {FONT_NUMBERS, FONT_TITLE, FONT_LABEL, FONT_HEADLINE, FONT_HEADLINE_MID, FONT_HEADLINE_SMALL};
 static const int COUNT = sizeof(SOURCES) / sizeof(SOURCES[0]);
 
 static Loaded cache[COUNT];

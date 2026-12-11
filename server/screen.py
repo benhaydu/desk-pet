@@ -41,7 +41,7 @@ SCREEN_REPLACEMENTS = {
     "ı": "i",
 }
 
-HEADLINE_MAX = 30
+HEADLINE_MAX = 55  # the board fits this on two lines of its 20 px font
 
 # words that can't end a line on their own, so a cut never leaves "...from a"
 DANGLING = {"a", "an", "the", "to", "of", "from", "and", "or", "in", "on", "at", "for", "with"}

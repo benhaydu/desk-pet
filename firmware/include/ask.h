@@ -8,26 +8,26 @@ struct Answer
 {
     char reply[256];
     char expression[16];
-    char headline[40];
+    char headline[56]; // the server's HEADLINE_MAX is 55
     char scene[16];
     float tempC;
     float highC;
     float lowC;
 };
 
-// sized from the limits in server/briefing.py, plus room for the '\0'
 constexpr int MAX_CARDS = 8;
-constexpr int MAX_CARD_LINES = 3;
+constexpr int MAX_CARD_LINES = 2;
 
 struct Card
 {
     char id[16];
-    bool panel;          // false = face card (headline + scene), true = panel (title + lines)
+    bool panel;          // false = face card (headline + scene), true = panel (title, facts, story)
     char scene[16];
     char expression[16];
-    char title[32];
-    char lines[MAX_CARD_LINES][28];
+    char title[56];      // a face card's title is its headline, up to 55
+    char lines[MAX_CARD_LINES][28]; // short facts, up to 26
     int lineCount;
+    char story[92];      // one sentence the panel wraps, up to 90, empty if there isn't one
 };
 
 struct Briefing

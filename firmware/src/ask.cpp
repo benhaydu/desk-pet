@@ -693,9 +693,12 @@ static void sendPlayer(const char *action)
 
 static void fetchBriefing()
 {
-    // = {} zeroes every field, so count starts at 0 and every failure below
-    // can just store b as it is
-    Briefing b = {};
+    // static so its 2 KB isn't on this task's stack, which the TLS handshake needs most of.
+    // Only this task fetches, so one copy is enough. It's zeroed every time so count starts
+    // at 0 and every failure below can just store b as it is. memset rather than b = {},
+    // which would build a zeroed 2 KB copy on the stack first
+    static Briefing b;
+    memset(&b, 0, sizeof(b));
 
     if (!readyToSend())
     {
@@ -794,8 +797,10 @@ static void fetchBriefing()
             card.lineCount++;
         }
 
-        // a panel with no lines would just be a title over an empty box
-        if (card.panel && card.lineCount == 0)
+        snprintf(card.story, sizeof(card.story), "%s", c["story"] | "");
+
+        // a panel with nothing under its title would just be an empty box
+        if (card.panel && card.lineCount == 0 && card.story[0] == '\0')
         {
             continue;
         }

@@ -69,10 +69,11 @@ static int panelNumber(int cardIndex)
 static unsigned long panelHold(const Card &c)
 {
     size_t chars = strlen(c.title);
-    for (int i = 0; i < c.lineCount; i++)
+        for (int i = 0; i < c.lineCount; i++)
     {
         chars += strlen(c.lines[i]);
     }
+    chars += strlen(c.story);
     unsigned long ms = PANEL_BASE_MS + PANEL_PER_CHAR_MS * chars;
     return ms > PANEL_MAX_MS ? PANEL_MAX_MS : ms;
 }

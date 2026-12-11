@@ -3,6 +3,7 @@
 #include "eyes.h" // REGION_Y and REGION_H
 #include "headline.h"
 #include "palette.h"
+#include "fonts.h"
 
 extern TFT_eSprite frame;
 
@@ -17,32 +18,79 @@ static const unsigned long HOLD_BASE_MS = 3000;
 static const unsigned long HOLD_PER_CHAR_MS = 100;
 static const unsigned long HOLD_MAX_MS = 7000;
 
-// biggest first, headlineShow uses the first one that fits
-static const GFXfont *FONTS[] = {&FreeSansBold18pt7b, &FreeSansBold12pt7b, &FreeSansBold9pt7b};
 
-static char text[40];
-static const GFXfont *chosenFont;
+// on one line if one of these fits, biggest first. 36 px has capitals as tall as the old
+// FreeSans 18pt, so short headlines look like they used to
+static const Font ONE_LINE[] = {Font::Headline, Font::HeadlineMid, Font::HeadlineSmall};
+// otherwise two lines, in the first of these where both halves fit. A 55-character answer
+// (the server's limit) usually fits at 20 px
+static const Font TWO_LINES[] = {Font::HeadlineSmall, Font::Title, Font::Label};
+// baseline to baseline for two lines of each, tighter than the font's own line height so
+// both fit the 45 px strip
+static const int LINE_PITCH[] = {21, 19, 15};
+
+static const int MAX_W = STRIP_W - 2 * MARGIN;
+
+static char text[56];
+static int split = -1; // where the second line starts, -1 when it's all on one line
+static Font chosenFont;
+static int pitch = 0;
 static bool showing = false;
 static bool dirty = false;
 static unsigned long shownAt = 0;
 static unsigned long holdMs = 0;
 
+// the most even place to break text into two lines that both fit in the current font:
+// the space that makes the wider of the two lines as narrow as possible. -1 if none works
+static int bestSplit()
+{
+    char first[sizeof(text)];
+    int best = -1;
+    int bestWidth = MAX_W + 1;
+    for (int i = 1; text[i] != '\0'; i++)
+    {
+        if (text[i] != ' ')
+        {
+            continue;
+        }
+        snprintf(first, sizeof(first), "%.*s", i, text);
+        int w = max(frame.textWidth(first), frame.textWidth(text + i + 1));
+        if (w < bestWidth)
+        {
+            best = i + 1;
+            bestWidth = w;
+        }
+    }
+    return best;
+}
+
 void headlineShow(const char *t)
 {
     snprintf(text, sizeof(text), "%s", t);
 
-    // try each size, biggest first, and keep the first one that fits the strip
-    size_t count = sizeof(FONTS) / sizeof(FONTS[0]);
-    chosenFont = FONTS[count - 1]; // smallest, in case nothing fits
-    for (size_t i = 0; i < count; i++)
+    // the biggest size it fits on one line, else the biggest it fits on two, else the
+    // smallest two lines, cut off at the edges if even that doesn't fit
+    split = -1;
+    bool fitted = false;
+    for (Font f : ONE_LINE)
     {
-        frame.setFreeFont(FONTS[i]);
-        if (frame.textWidth(text) <= STRIP_W - 2 * MARGIN)
+        useFont(frame, f);
+        if (frame.textWidth(text) <= MAX_W)
         {
-            chosenFont = FONTS[i];
+            chosenFont = f;
+            fitted = true;
             break;
         }
     }
+    for (size_t i = 0; !fitted && i < sizeof(TWO_LINES) / sizeof(TWO_LINES[0]); i++)
+    {
+        useFont(frame, TWO_LINES[i]);
+        split = bestSplit();
+        chosenFont = TWO_LINES[i];
+        pitch = LINE_PITCH[i];
+        fitted = split > 0;
+    }
+    releaseFont(frame);
 
     // longer headlines get a little longer on screen
     holdMs = HOLD_BASE_MS + HOLD_PER_CHAR_MS * strlen(text);
@@ -84,10 +132,22 @@ void drawHeadline(Rect pushed)
 
     if (showing)
     {
-        frame.setFreeFont(chosenFont);
+        useFont(frame, chosenFont);
         frame.setTextColor(pal::TEXT, pal::GROUND);
         frame.setTextDatum(MC_DATUM);
-        frame.drawString(text, STRIP_W / 2, STRIP_Y + STRIP_H / 2);
+        int mid = STRIP_Y + STRIP_H / 2;
+        if (split < 0)
+        {
+            frame.drawString(text, STRIP_W / 2, mid);
+        }
+        else
+        {
+            char first[sizeof(text)];
+            snprintf(first, sizeof(first), "%.*s", split - 1, text); // up to the space
+            frame.drawString(first, STRIP_W / 2, mid - pitch / 2);
+            frame.drawString(text + split, STRIP_W / 2, mid + (pitch + 1) / 2);
+        }
+        releaseFont(frame);
     }
 
     // send just the strip to the screen, whether we drew text or only cleared it

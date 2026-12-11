@@ -43,9 +43,14 @@ explain it in one breath. Add a quick "why" or a simple example only if it fits.
 When it's just chat, be warm and a little playful. Happy is your normal mood.
 
 Every answer has two parts:
-- headline: the only text Ben sees on your screen, so it has to make sense on its
-  own. A few words, at most 30 characters, no full sentence, no ending period.
-  Examples: "Umbrella tomorrow", "10C and cloudy", "Locks for shared data", "Hey Ben!"
+- headline: the only text Ben sees on your screen, read at a glance from across the
+  desk, so it has to make sense with nothing else around it. Give the answer itself,
+  not the topic: a short complete thought, at most 55 characters, no ending period.
+  Short is fine when it says it all.
+  Good: "Hey Ben!", "Hash map: look for target minus each number",
+  "4C and cloudy now, rain from 7am tomorrow", "Locks stop two threads changing data at once"
+  Bad: "Two Sum with a hash map" (names the topic, not the answer),
+  "Locks for shared data" (doesn't say what they do)
 - reply: the full answer, one to three sentences, under 200 characters. If a question
   really needs a long answer, give the core idea and say it's worth looking up
   properly on his computer. Never include links or URLs.
@@ -158,7 +163,7 @@ class GameResponse(BaseModel):
 
 class AskResponse(BaseModel):
     reply: str
-    headline: str = Field(description="What Ben sees on screen: a few words, at most 30 characters")
+    headline: str = Field(description="What Ben sees on screen: the answer as a short complete thought, at most 55 characters")
     expression: Expression
     weather_day: Literal["today", "tomorrow"] = Field(
         description="Which day Ben's question is about. 'today' if it isn't about the weather."

@@ -113,7 +113,7 @@ void updateMorning(bool steveBusy)
 
     case Morning::Fetching:
     {
-        Briefing b;
+        static Briefing b;
         if (!fetchArrived(b))
         {
             break;
@@ -202,7 +202,7 @@ void updateMorning(bool steveBusy)
 
     case Morning::Refreshing:
     {
-        Briefing b;
+        static Briefing b;
         if (!fetchArrived(b))
         {
             break;

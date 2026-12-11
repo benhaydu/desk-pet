@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel
 
 from news import get_news
-from screen import Expression, Scene, clean_for_screen, fit_text, pick_scene
+from screen import HEADLINE_MAX, Expression, Scene, clean_for_screen, fit_text, pick_scene
 from sports import get_sports
 from weather import get_weather
 
@@ -22,11 +22,13 @@ TIMEZONE = ZoneInfo("America/Vancouver")
 # the news categories that get their own card, in the order they're shown
 NEWS_CARDS = ["canada", "tech", "world"]
 
-# what fits on the board: a face card has one headline, a panel has a title and a few lines
-FACE_MAX = 30
+# what fits on the board: a face card has one headline, a panel has a title, a couple of
+# short facts and a story sentence the board wraps itself
+FACE_MAX = HEADLINE_MAX
 PANEL_TITLE_MAX = 20
-LINE_MAX = 24
-MAX_LINES = 3
+LINE_MAX = 26
+MAX_LINES = 2
+STORY_MAX = 90
 
 # Haiku's thinking varies a lot between runs, so leave plenty of room.
 # 3000 fit locally and then ran out on Render with the same model
@@ -38,18 +40,29 @@ a few seconds per card, so every word has to earn its place.
 
 You're given a list of cards. Write the text for every card, matched by its id, and only
 those ids. Each card has a kind:
-- face: a title of at most 30 characters, and no lines.
-- panel: a title of at most 20 characters, and at most 3 lines of at most 24 characters each.
+- face: a title of at most 55 characters, no lines and an empty story.
+- panel: a title of at most 20 characters, at most 2 fact lines of at most 26 characters
+  each, and a story: one plain sentence of at most 90 characters, or empty.
 
 What each card says:
 - greeting: a warm, short good morning that uses the day, like "Happy Wednesday Ben!"
 - weather: the day at a glance, like "13C, rain from 2pm" or "Sunny, high 18C".
-- a team card: the next game (opponent and day/time), the record or standing, and the one
-  team headline that matters most, if there is one. Skip old or trivial news.
-- a news card: pick the single most important headline and compress it into the lines.
-  The title is the category, like "Canada", "Tech" or "World".
-- Headline lines are a shorter version of one real headline from that card's facts. Keep
-  its meaning and don't add names, numbers or details that aren't in it.
+- a team card: the lines are the next game (opponent and day/time) and the record or
+  standing. The story is the one team headline that matters most. Leave it empty if
+  nothing is worth it: skip old or trivial news.
+- a news card: no lines. The story is the single most important headline from its facts,
+  rewritten as one plain sentence. The title is the category, like "Canada", "Tech" or "World".
+
+A story is read at a glance with nothing else on screen to explain it, so:
+- Say who and what: name the person or group, and what happened.
+  Bad: "Coach backs Kitna" (who is Kitna, and backs him over what?)
+  Good: "Coach Kellen Moore defends working out QB Jalen Kitna despite a 2022 arrest"
+- Keep straight who did what. A stat about one player isn't about the whole team.
+  Bad: "Winless in nine games" on the Leafs card, when the headline is about Bobrovsky.
+  Good: "Goalie Sergei Bobrovsky is winless in his last nine starts"
+- Write it as one sentence that reads well on its own. The board wraps it, so don't
+  break it into pieces yourself.
+- Keep the headline's meaning and don't add names, numbers or details that aren't in it.
 
 Pick an expression for each card based on how you feel about it: happy is your default,
 sad for bad news, suspicious for something odd.
@@ -63,9 +76,9 @@ only use what's in each card's facts.
 class CardText(BaseModel):
     id: str
     title: str
-    lines: list[str]  # empty for face cards
+    lines: list[str]  # short facts, empty for face cards and news cards
+    story: str        # one sentence the board wraps, empty for face cards
     expression: Expression
-
 
 class BriefingText(BaseModel):
     cards: list[CardText]
@@ -78,6 +91,7 @@ class BoardCard(BaseModel):
     expression: Expression
     title: str
     lines: list[str]
+    story: str
 
 
 class BriefingResponse(BaseModel):
@@ -174,19 +188,23 @@ def _merge(cards: list[dict], text: BriefingText) -> list[BoardCard]:
             if card["id"] != "greeting":
                 continue
             merged.append(BoardCard(id="greeting", kind="face", scene="none", expression="happy",
-                                    title="Morning Ben!", lines=[]))
+                                    title="Morning Ben!", lines=[], story=""))
             continue
 
         if card["kind"] == "face":
             title = fit_text(clean_for_screen(t.title), FACE_MAX)
             lines = []
+            story = ""
         else:
             title = fit_text(clean_for_screen(t.title), PANEL_TITLE_MAX)
             lines = [fit_text(clean_for_screen(line), LINE_MAX) for line in t.lines]
             lines = [line for line in lines if line][:MAX_LINES]  # no blanks, no extras
+            story = fit_text(clean_for_screen(t.story), STORY_MAX)
+            if not lines and not story:
+                continue  # a panel with nothing under its title would just be an empty box
 
         merged.append(BoardCard(id=card["id"], kind=card["kind"], scene=card["scene"],
-                                expression=t.expression, title=title, lines=lines))
+                                expression=t.expression, title=title, lines=lines, story=story))
     return merged
 
 

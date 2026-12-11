@@ -477,7 +477,7 @@ void loop()
     else if (strcmp(question, "/replay") == 0)
     {
       // test only: replay the last briefing without asking the server again
-      Briefing b;
+      static Briefing b;
       briefingLatest(b);
       if (b.count == 0)
       {
@@ -632,7 +632,7 @@ void loop()
   if (briefingVersion() != seenBriefing)
   {
     seenBriefing = briefingVersion();
-    Briefing b;
+    static Briefing b;
     briefingLatest(b);
 
     if (b.count == 0)
@@ -647,6 +647,11 @@ void loop()
       for (int j = 0; j < c.lineCount; j++)
       {
         Serial.printf("    %s\n", c.lines[j]);
+      }
+
+      if (c.story[0] != '\0')
+      {
+        Serial.printf("    story: %s\n", c.story);
       }
     }
 

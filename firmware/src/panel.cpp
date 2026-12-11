@@ -3,6 +3,7 @@
 #include "colors.h"
 #include "panel.h"
 #include "palette.h"
+#include "fonts.h"
 
 // your own team images, if you've made them. tools/make_team_icons.py writes this file from
 // PNGs in firmware/icons/, and both are gitignored, so anyone else building the repo
@@ -19,9 +20,9 @@ static constexpr uint16_t SAINTS_GOLD = rgb565(211, 188, 141);
 static constexpr uint16_t CANADA_RED = rgb565(232, 69, 60);
 static constexpr uint16_t TECH_CYAN = rgb565(46, 196, 214);
 static constexpr uint16_t WORLD_VIOLET = rgb565(150, 130, 240);
-static constexpr uint16_t PLAIN = rgb565(220, 220, 220); // a card id this firmware doesn't know
-static constexpr uint16_t DOT_GREY = rgb565(60, 60, 60);
 static constexpr uint16_t PUCK_GREY = rgb565(200, 200, 200);
+static constexpr uint16_t PLAIN = pal::TEXT; // a card id this firmware doesn't know
+static constexpr uint16_t DOT_DIM = hex565(0x3A4452); // the other cards' dots, a step up from the ground
 
 // layout in screen pixels. Mini Steve's box starts at x 270, so the title row stops short
 static const int SCREEN_W = 320;
@@ -32,14 +33,17 @@ static const int ICON_X = 8;
 static const int ICON_Y = 2;
 static const int TITLE_X = 56;
 
-// the lines and underline, the only rows besides the title that move during a slide
-static const int BODY_Y = 70;
-static const int BODY_H = 130;
-static const int LINES_MID = 128; // the block of lines is centred on this row
-static const int LINE_GAP = 40;
-static const int LINE_MAX_W = SCREEN_W - 16;
-static const int UNDERLINE_Y = 194;
-static const int UNDERLINE_W = 100;
+// the facts and the story, the only rows besides the title that move during a slide. Both
+// left-aligned, so a story wrapped over a few rows reads as one sentence
+static const int BODY_Y = 48;
+static const int BODY_H = 162; // down to the dots
+static const int TEXT_X = 16;
+static const int TEXT_W = SCREEN_W - 2 * TEXT_X;
+static const int FACTS_Y = 56;   // the top of the first row
+static const int STORY_GAP = 10; // extra room between the facts and the story
+static const int ROW_PITCH = 26; // top to top, for the 20 px font
+static const int SMALL_PITCH = 22; // the same for the 17 px one, when a story needs it
+static const int MAX_ROWS = 6;
 
 static const int DOTS_BAND_Y = 214;
 static const int DOTS_BAND_H = 16;
@@ -144,8 +148,11 @@ enum class Slide
 static Card card; // our own copy, the caller's can go away
 static uint16_t accent = PLAIN;
 static void (*drawIcon)(int x, int y, uint16_t c) = nullptr;
-static const GFXfont *titleFont = &FreeSansBold12pt7b;
-static const GFXfont *lineFont[MAX_CARD_LINES];
+static Font titleFont = Font::HeadlineMid;
+static char storyRows[MAX_ROWS][sizeof(Card::story)]; // the story, already wrapped
+static int storyRowCount = 0;
+static Font storyFont = Font::HeadlineSmall;
+static int storyPitch = ROW_PITCH;
 static int dotIndex = 0;
 static int dotTotal = 0;
 
@@ -167,18 +174,75 @@ static float easeIn(float t)
     return t * t * t; // gentle start, quick exit
 }
 
-static const GFXfont *fitFont(const char *text, int maxWidth)
+// the biggest of these the title fits in, beside the icon and short of mini Steve
+static Font fitTitle(const char *text)
 {
-    // big if it fits, otherwise the smaller size. Measured in pixels, not characters,
-    // because "W" is much wider than "i"
-    frame.setFreeFont(&FreeSansBold12pt7b);
-    if (frame.textWidth(text) <= maxWidth)
+    const Font sizes[] = {Font::HeadlineMid, Font::HeadlineSmall, Font::Title};
+    for (Font f : sizes)
     {
-        return &FreeSansBold12pt7b;
+        useFont(frame, f);
+        if (frame.textWidth(text) <= TITLE_W - TITLE_X - 4)
+        {
+            releaseFont(frame);
+            return f;
+        }
     }
-    return &FreeSansBold9pt7b;
+    releaseFont(frame);
+    return Font::Title; // cut off at the edge, the server keeps titles short
 }
 
+// breaks text into rows that each fit TEXT_W in the font in use, as many words to a row as
+// fit. Says how many rows it took, or -1 if it would need more than maxRows
+static int wrap(const char *text, char rows[][sizeof(Card::story)], int maxRows)
+{
+    const size_t size = sizeof(Card::story);
+    int count = 0;
+    const char *p = text;
+    while (*p != '\0')
+    {
+        if (count == maxRows)
+        {
+            return -1;
+        }
+        // the longest run of whole words from p that fits
+        int end = 0;
+        for (int i = 1;; i++)
+        {
+            if (p[i] != ' ' && p[i] != '\0')
+            {
+                continue;
+            }
+            snprintf(rows[count], size, "%.*s", i, p);
+            if (frame.textWidth(rows[count]) > TEXT_W)
+            {
+                break;
+            }
+            end = i;
+            if (p[i] == '\0')
+            {
+                break;
+            }
+        }
+        if (end == 0)
+        {
+            end = strcspn(p, " "); // one word wider than a row goes on alone, cut at the edge
+        }
+        snprintf(rows[count], size, "%.*s", end, p);
+        count++;
+        p += end;
+        while (*p == ' ')
+        {
+            p++;
+        }
+    }
+    return count;
+}
+
+// where the story starts: under the facts, or at the top if there aren't any
+static int storyTop()
+{
+    return card.lineCount == 0 ? FACTS_Y : FACTS_Y + card.lineCount * ROW_PITCH + STORY_GAP;
+}
 static bool drawImageIcon(const char *id, int x, int y)
 {
 #ifdef HAVE_TEAM_ICONS
@@ -221,25 +285,29 @@ static void drawContent(int dx)
         int inset = (ICON_SLOT - 32) / 2;
         drawIcon(ICON_X + inset + dx, ICON_Y + inset, accent);
     }
-    frame.setFreeFont(titleFont);
+    useFont(frame, titleFont);
     frame.setTextDatum(ML_DATUM); // x is the left edge, y is the middle of the text
-    frame.setTextColor(accent);
+    frame.setTextColor(accent, pal::GROUND);
     frame.drawString(card.title, TITLE_X + dx, TITLE_H / 2);
     frame.resetViewport();
 
-    // the lines, centred as a block, then the underline
+    // the facts in quiet text, then the story in full text under them
     frame.setViewport(0, BODY_Y, SCREEN_W, BODY_H, false);
     frame.fillRect(0, BODY_Y, SCREEN_W, BODY_H, pal::GROUND);
-    frame.setTextDatum(MC_DATUM);
-    frame.setTextColor(pal::TEXT);
-    // 3 lines sit at -40, 0, +40 around the middle, 2 lines at -20 and +20
-    float first = LINES_MID - (card.lineCount - 1) * LINE_GAP / 2.0f;
+    frame.setTextDatum(TL_DATUM);
+    useFont(frame, Font::HeadlineSmall);
+    frame.setTextColor(pal::QUIET, pal::GROUND);
     for (int i = 0; i < card.lineCount; i++)
     {
-        frame.setFreeFont(lineFont[i]);
-        frame.drawString(card.lines[i], SCREEN_W / 2 + dx, (int)(first + i * LINE_GAP));
+        frame.drawString(card.lines[i], TEXT_X + dx, FACTS_Y + i * ROW_PITCH);
     }
-    frame.fillRect(SCREEN_W / 2 - UNDERLINE_W / 2 + dx, UNDERLINE_Y, UNDERLINE_W, 2, accent);
+    useFont(frame, storyFont);
+    frame.setTextColor(pal::TEXT, pal::GROUND);
+    for (int i = 0; i < storyRowCount; i++)
+    {
+        frame.drawString(storyRows[i], TEXT_X + dx, storyTop() + i * storyPitch);
+    }
+    releaseFont(frame);
     frame.resetViewport();
 
     frame.pushSprite(0, 0, 0, 0, TITLE_W, TITLE_H);
@@ -259,7 +327,7 @@ static void drawDots()
         }
         else
         {
-            frame.fillSmoothCircle(x, DOTS_Y, 2, DOT_GREY, pal::GROUND);
+            frame.fillSmoothCircle(x, DOTS_Y, 2, DOT_DIM, pal::GROUND);
         }
     }
     frame.pushSprite(0, DOTS_BAND_Y, 0, DOTS_BAND_Y, SCREEN_W, DOTS_BAND_H);
@@ -281,12 +349,31 @@ void panelShow(const Card &c, int index, int total)
         }
     }
 
-    // pick the fonts once here, not every frame of the slide
-    titleFont = fitFont(card.title, TITLE_W - TITLE_X - 4);
-    for (int i = 0; i < card.lineCount; i++)
+    // pick the fonts and wrap the story once here, not every frame of the slide. The story
+    // gets the 20 px font if it fits in the rows left under the facts, else the 17 px one
+    titleFont = fitTitle(card.title);
+    const Font storyFonts[] = {Font::HeadlineSmall, Font::Title};
+    const int pitches[] = {ROW_PITCH, SMALL_PITCH};
+    int room = BODY_Y + BODY_H - storyTop();
+    int fits = 0;
+    for (int i = 0; i < 2; i++)
     {
-        lineFont[i] = fitFont(card.lines[i], LINE_MAX_W);
+        storyFont = storyFonts[i];
+        storyPitch = pitches[i];
+        useFont(frame, storyFont);
+        // the last row only needs the font's own height, the rest a full pitch each
+        fits = min(MAX_ROWS, 1 + (room - frame.fontHeight()) / storyPitch);
+        storyRowCount = wrap(card.story, storyRows, fits);
+        if (storyRowCount >= 0)
+        {
+            break;
+        }
     }
+    if (storyRowCount < 0)
+    {
+        storyRowCount = fits; // too long even at 17 px: wrap filled the rows that fit, the rest is dropped
+    }
+    releaseFont(frame);
 
     dotIndex = index;
     dotTotal = total;

@@ -1056,7 +1056,7 @@ static void drawCrawl()
         {
             break;
         }
-        crawlPattern((int)x, true);
+        crawlPattern((int)floorf(x), true); // floor, not (int): (int) rounds negatives up, so copies either side of the edge drifted 1 px apart
     }
 }
 

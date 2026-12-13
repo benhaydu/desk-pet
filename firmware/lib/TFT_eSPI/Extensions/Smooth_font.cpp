@@ -402,7 +402,9 @@ void TFT_eSPI::drawGlyph(uint16_t code)
       bg_cursor_x = 0;
     }
     if (textwrapY && ((cursor_y + gFont.yAdvance) >= height())) cursor_y = 0;
-    if (cursor_x == 0) cursor_x -= gdX[gNum];
+       // desk-pet change: only after a wrap, which is what this is for. Without the check, any letter
+    // that landed exactly on x 0 (the ticker sliding off the left edge) jumped left for one frame
+    if (textwrapX && cursor_x == 0) cursor_x -= gdX[gNum];
 
     uint8_t* pbuffer = nullptr;
     const uint8_t* gPtr = (const uint8_t*) gFont.gArray;

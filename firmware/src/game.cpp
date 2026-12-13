@@ -135,6 +135,7 @@ static GameState crawlGames = {}; // what it's showing: the latest games, or the
 static bool crawlOn = false;      // on its way in, crawling, or on its way out
 static bool crawlEnding = false;  // the games are gone, the copies on screen are leaving
 static unsigned long crawlStart = 0;
+static int crawlWidth = 0;         // one set of games as wide as it was last frame, 0 before the first
 static float crawlStopAt = 0;    // how far it had gone when the games went
 static bool crawlHidden = false; // something else is using the band for now
 static bool crawlWasDrawn = false;
@@ -1025,7 +1026,23 @@ static void drawCrawl()
     {
         return;
     }
-    frame.fillRect(0, TICKER_Y, 320, 1, pal::TRACK);
+        frame.fillRect(0, TICKER_Y, 320, 1, pal::TRACK);
+
+    // a game's text changing width (a goal, the clock going from 10:00 to 9:59, "Final") moves
+    // copy k by k times the change, thousands of pixels an hour into a game. So the start moves
+    // too, by just enough that the copy on screen stays where it was: its x is 320 - t + k * w,
+    // so t has to change by k times the change in w, and t comes from how long ago the start was
+    if (crawlWidth > 0 && w != crawlWidth)
+    {
+        int k = max(0, (int)floorf((crawlTravelled() - 320) / crawlWidth)); // the copy on screen now
+        float shiftPx = (float)k * (w - crawlWidth);
+        // wider means further along, so an earlier start. Negative works too: unsigned maths
+        // wraps the same way it does for millis()
+        crawlStart -= lroundf(shiftPx * 1000 / CRAWL_PX_S);
+    }
+    crawlWidth = w;
+
+    // copy k starts at 320 - travelled + k * w: ...
 
     // copy k starts at 320 - travelled + k * w: the first came in from the right edge and each
     // after it follows on. While leaving, no new copies join the end
@@ -1253,6 +1270,7 @@ void updateGame()
         {
             crawlOn = true;
             crawlStart = now;
+            crawlWidth = 0; // a new crawl, the last one's width means nothing now
         }
         crawlEnding = false;
     }

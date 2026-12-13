@@ -346,3 +346,58 @@ Notes on what I learned in each phase of the desk pet build. The point is to be 
 - **Measure before building.** Every request opens a new TLS connection, and I suspected that would fragment the heap over time. Instead of building keep-alive on a guess, `logHeap()` logged free memory, the lowest it's been, and the biggest free block, for both internal RAM and PSRAM, with the decision rules written down before looking. One connection takes about 55 KB of internal RAM (I'd guessed 40). After about 24 hours and roughly 10,000 connections, the biggest internal block was exactly where it started (143,348 bytes), so there was no fragmentation and keep-alive wasn't needed.
 - **Know your instrument's resolution.** The biggest-free-block number moves in fixed steps (4 KB on internal RAM, 128 KB on the 8 MB PSRAM), because the memory manager rounds to its size classes. A sudden 128 KB "drop" in PSRAM was rounding, not a leak.
 - **A "lowest ever" value that goes up means the board restarted.**
+## The night console redesign
+
+A new look for every screen: a dim slate background, soft off-white text, one eye colour, amber for time, and smooth fonts. Designed as mockups first, then built one screen at a time, each one tested in a PC simulator and measured on the board before and after.
+
+### Speed first: SPI at 80 MHz
+
+- **I edited the wrong setup file.** Nothing got faster because FNK0103F is a different board's file with the same layout. The real one is `FNK0104AB_2.8_240x320_ILI9341.h`. Now `/timing` prints `spi N MHz` from the compiled library, so I can see which setting is actually in use.
+- **Doubling the clock didn't halve the push.** Each 64-byte chunk costs about 4 µs of CPU work refilling the SPI registers, plus its time on the wire (12.8 µs at 40 MHz, 6.4 at 80). Only the wire time halved, so pushes got about 38% faster, not 50%.
+
+### Colours
+
+- **A palette by purpose.** `palette.h` names colours by what they're for (`GROUND`, `TRACK`, `QUIET`, `GLOVES`), in a `pal` namespace so they don't clash with older screens' own `TEXT` or `TRACK`. The rule I ended up with: colours chosen in the redesign go in the palette, even if only one screen uses them.
+- **"Black" meant three things.** The background colour also gets used for clearing, for the background behind anti-aliased edges, and for cut-outs. Switching to slate meant changing all three, or edges came out with dark halos.
+- **A 24-bit colour in a 16-bit variable.** `uint16_t c = 0x8B5E3C` keeps only the low 16 bits: the red byte is dropped and the rest is read in the wrong layout, so brown becomes light blue. `hex565()` splits the three bytes out with shifts and masks and packs them into RGB565.
+
+### Smooth fonts
+
+- **Why the old text looked pixelated:** the FreeSans fonts are 1 bit per pixel, so there's no anti-aliasing. Smooth fonts store how much of each pixel a letter covers, and blend the edges into the background.
+- **Fonts as flash arrays.** `tools/make_fonts.py` turns TTF files into `fontdata.h`, so they're compiled into the firmware instead of read from a filesystem.
+- **A smooth font in use wins over everything else.** While one is in use, `setFreeFont` and `setTextFont` are ignored. So every use is `useFont` … `releaseFont`, and the logo badge releases the font itself before drawing its letters.
+- **A cache instead of loading.** `loadFont` takes about 0.6 ms because it reads every letter's sizes. Loading all of them once at boot and swapping pointers in `useFont` takes about half a microsecond.
+- **`setTextColor(fg, bg)` is the fast path.** With only a foreground colour, the library reads back every edge pixel to blend against.
+- **Compare fonts by capital height, not by size.** A smooth font's size is its em box, and Inter's capitals are only about 73% of it. FreeSans 18pt had 26 px capitals, so matching it took 36 px Inter, not 24. Headlines looked "super small" until I measured.
+- **Smooth text wraps at the right edge,** onto the next line at x 0. Text sliding in from the right in the ticker reappeared at the bottom left. `useFont` now turns wrapping off.
+- **Equal-width digits** (the font's `tnum` feature) for clocks, so a ticking time doesn't jiggle.
+
+### Drawing tricks I learned
+
+- **Drawing order hides things for free.** The rain's drops are drawn first, then the cloud over their tops, then the puddle over their tips, so they seem to fall out of the cloud and into the water without any checks.
+- **Looping with `%`.** `(t % RIPPLE_MS) / RIPPLE_MS` goes 0 → 1 and starts again, which is a ripple that repeats forever. Each drop adds its own fixed offset so they don't fall in step.
+- **The background colour of a soft edge has to be what's really under it.** Rings on the puddle pass the puddle's colour, cards pass the card colour, and the cloud's overlapping puffs pass nothing, so the library reads back the real pixel.
+- **See-through eyelids.** Lids were painted in the background colour, which showed as dark blocks over the lightning flash and the sun's beams. Now the rows a lid can touch are saved, the lids are drawn in a marker colour Steve never uses, and every marker pixel is swapped back for what was behind it. The marker is `0xF8F8` because both its bytes are the same, so it reads the same whichever way round the sprite stores colours. I checked it was pixel-identical on the plain background over 720 frames of every expression.
+- **Wrapping text myself.** The headline strip tries every space and keeps the one that makes the two lines most even. The briefing panels use greedy word wrap: as many words as fit, then the next row. Both wrap once, when the text arrives, not every frame.
+- **Smooth fading.** When the album changes, Steve's eyes hold the old colour until the new cover's colour is known, then fade over 500 ms with smoothstep, instead of snapping to green and back.
+
+### Bugs worth remembering
+
+- **A black screen at 11 PM was bedtime, not a crash.** After a reset at night, Steve starts asleep with the backlight off as soon as the clock is set. Check the boring causes first.
+- **Bigger structs, smaller stack.** Adding a story to each briefing card made a `Briefing` about 2 KB, and four copies lived on the loop task's 8 KB stack. `-fstack-usage` showed `loop()` plus `updateMorning()` at about 4.9 KB. Making them `static` moved them off the stack, down to about 1 KB. `memset` instead of `b = {}`, because `= {}` builds a zeroed 2 KB copy on the stack first.
+- **One wrong indent takes the server down.** An extra 4 spaces in `main.py` would have been an `IndentationError` on Render. `python -c "import main"` before pushing catches it.
+- **Stale pixels show up in the simulator.** A test that only keeps the pushed boxes found a plant leaf outside its box, and a "p" tail that never dimmed.
+- **The crawl jumped thousands of pixels.** Each copy is at `320 - t + k * w`, counting from when the crawl started. When a game's text changed width (a goal, the clock going from 10:00 to 9:59), copy `k` moved by `k` times the change, and an hour in, `k` is around 600. The fix is **re-basing**: when `w` changes, move `crawlStart` by `k × change × 1000 ÷ speed` milliseconds, so the copy on screen stays put. In the simulator, the jump went from 2,433 px to 1.2 px, a normal frame. Subtracting a negative from an `unsigned long` works for the same reason `millis()` rollover does.
+
+### Headlines that make sense on their own
+
+- **Topic labels aren't answers.** "Two Sum with a hash map" names the topic; "Hash map: check if target minus each number was seen" answers. Answers can now be up to 55 characters on two lines, and the prompt has good and bad examples taken from real headlines.
+- **Fragments came from cutting each line separately.** The briefing squeezed a headline into three 24-character lines and cut each one on its own. Now panels get short facts plus one story sentence that the board wraps itself, because only the board knows how wide each word is in its font.
+- **Say who and what, and keep it straight.** "Coach backs Kitna" didn't say who Kitna was. "Winless in nine games" on the Leafs card was about the goalie, not the team.
+
+### Measuring
+
+- **The redesign cost no frame rate.** Every screen holds 30 fps with its slowest normal frame under 33 ms. The ring and focus got cheaper (their push boxes shrank), and Now Playing costs about 1 ms more for the bigger cover.
+- **Predict, then measure.** Making the storm full width should push about 10% more. Pushed KB/s ÷ 30 came out to 123 KB per frame, exactly 320 × 195 × 2 bytes.
+- **The storm is the tightest screen,** and it's its **draw** (9 to 11 ms) eating the margin, not the push.
+- **One slow frame at a change is fine.** A song change or the paper rising gives one frame around 35 to 39 ms. It's only a problem when it happens every frame.             

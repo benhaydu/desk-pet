@@ -155,10 +155,10 @@ Done:
 - Sleep mode
 - Timers and focus sessions
 - Spotify Now Playing, with tap controls
+- Live scores, with celebrations
 
 Next:
 
-- Live scores, with celebrations
 - Voice input, including timers and music controls by voice
 - Rivers and fishing conditions
 - A GitHub activity heatmap

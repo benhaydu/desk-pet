@@ -19,6 +19,18 @@ static uint16_t eyeFrom = EYE_COLOR, eyeTo = EYE_COLOR;
 static unsigned long eyeFadeStart = 0;
 static const int LID_PAD = 2; // lids overshoot the eye a bit to hide the anti-aliased edge
 
+
+// the lids. Painting them in the background colour only works on the plain ground: over the
+// sun's beams or a lightning flash they showed as dark blocks. So instead, whatever was behind
+// the eye where a lid covers it gets put back. The rows a lid can touch are saved first, then
+// the eye goes on, then the lids in a colour Steve never uses, and every pixel of that colour
+// is swapped back for what was saved. Its two bytes are the same (F8 F8), so it reads the same
+// whichever way round the sprite stores its colours
+static const uint16_t LID_MARK = 0xF8F8; // a bright pink
+static const int SAVE_ROWS = 80;          // more than the top and bottom lids of any expression together
+static const int SAVE_W = 80;             // wider than an eye plus the lids' overshoot
+static uint16_t behind[SAVE_ROWS][SAVE_W];
+
 static const int LOOK_RANGE_X = REGION_MARGIN_X; // can't look past the margin or it gets cut off
 static const int LOOK_RANGE_Y = REGION_MARGIN_Y;
 static const int GLANCE_MS = 180;
@@ -565,6 +577,45 @@ static void updateExpression()
   currentExpr = lerpExpr(fromExpr, toExpr, easeInOut(t));
 }
 
+// one row of the frame, straight from the sprite's memory
+static uint16_t *frameRow(int y)
+{
+  return (uint16_t *)frame.getPointer() + y * frame.width();
+}
+
+// rows y0 to y1-1, columns x0 to x1-1: copies them into the save slots from `slot` on, or with
+// restore, puts the saved pixels back wherever a lid was drawn. Both walk the rows the same
+// way, so each row meets its own slot. Says which slot is next
+static int lidRows(bool restore, int slot, int y0, int y1, int x0, int x1)
+{
+  for (int y = max(y0, 0); y < min(y1, (int)frame.height()); y++, slot++)
+  {
+    uint16_t *row = frameRow(y);
+    for (int x = x0; x < x1; x++)
+    {
+      if (!restore)
+      {
+        if (slot < SAVE_ROWS)
+        {
+          behind[slot][x - x0] = row[x];
+        }
+      }
+      else if (row[x] == LID_MARK)
+      {
+        if (slot < SAVE_ROWS)
+        {
+          row[x] = behind[slot][x - x0];
+        }
+        else
+        {
+          frame.drawPixel(x, y, pal::GROUND); // past what fits in the save: the plain ground
+        }
+      }
+    }
+  }
+  return slot;
+}
+
 static void drawEye(int cx, int cy,        // where the eye's centre is (offset already added)
                     int width, int height, // this frame's size (height already includes the blink)
                     int radius,
@@ -575,8 +626,6 @@ static void drawEye(int cx, int cy,        // where the eye's centre is (offset 
   int top_edge_y = cy - height / 2;
   int right_edge_x = left_edge_x + width;
   int bottom_edge_y = top_edge_y + height;
-
-  frame.fillSmoothRoundRect(left_edge_x, top_edge_y, width, height, radius, eyeColourNow());
 
   int lidLeft = left_edge_x - LID_PAD;
   int lidRight = right_edge_x + LID_PAD;
@@ -595,23 +644,42 @@ static void drawEye(int cx, int cy,        // where the eye's centre is (offset 
     leftDrop = currentExpr.lidInner * lidScale;
     rightDrop = currentExpr.lidOuter * lidScale;
   }
+  int rise = currentExpr.lidBottom > 0 ? (int)(currentExpr.lidBottom * lidScale) : 0;
+
+  // save what's behind the rows the lids can reach, before the eye covers it. The
+  // triangles include their corner at lidRight, hence the + 1
+  int x0 = max(lidLeft, 0);
+  int x1 = min(min(lidRight + 1, (int)frame.width()), x0 + SAVE_W);
+  int topEnd = top_edge_y + max(leftDrop, rightDrop) + 1;
+  int next = lidRows(false, 0, lidTop, topEnd, x0, x1);
+  if (rise > 0)
+  {
+    lidRows(false, next, bottom_edge_y - rise, bottom_edge_y + LID_PAD, x0, x1);
+  }
+
+  frame.fillSmoothRoundRect(left_edge_x, top_edge_y, width, height, radius, eyeColourNow());
 
   // top lid is two triangles split along the same diagonal so there's no gap
   frame.fillTriangle(lidLeft, lidTop,
                      lidRight, lidTop,
                      lidLeft, top_edge_y + leftDrop,
-                     pal::GROUND);
+                     LID_MARK);
   frame.fillTriangle(lidRight, lidTop,
                      lidRight, top_edge_y + rightDrop,
                      lidLeft, top_edge_y + leftDrop,
-                     pal::GROUND);
-
-  if (currentExpr.lidBottom > 0)
+                     LID_MARK);
+  if (rise > 0)
   {
-    int rise = currentExpr.lidBottom * lidScale;
     frame.fillRect(lidLeft, bottom_edge_y - rise,
                    lidRight - lidLeft, rise + LID_PAD,
-                   pal::GROUND);
+                   LID_MARK);
+  }
+
+  // and the lids become whatever was behind them
+  next = lidRows(true, 0, lidTop, topEnd, x0, x1);
+  if (rise > 0)
+  {
+    lidRows(true, next, bottom_edge_y - rise, bottom_edge_y + LID_PAD, x0, x1);
   }
 }
 

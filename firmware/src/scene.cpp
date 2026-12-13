@@ -13,6 +13,10 @@ static const unsigned long SCENE_HOLD_MS = 7000;
 // staying inside the face's width keeps the push time reasonable
 static const Rect SCENE_AREA = {REGION_X, 0, REGION_W, REGION_Y + REGION_H};
 
+// the storm's flash has to light the whole sky to look like lightning, and the suns sun beams so it goes edge to edge,
+// still stopping at the headline strip. About 10% more to push than the face's width
+static const Rect FULL_W_AREA = {0, 0, 320, REGION_Y + REGION_H};
+
 
 static constexpr uint16_t RAIN_BLUE = rgb565(55, 138, 221);
 static constexpr uint16_t SUN_YELLOW = rgb565(250, 199, 117);
@@ -61,13 +65,14 @@ static void drawCloud(float x, float y, float s, uint16_t color)
     frame.fillRect(x - 4 * s, y, 56 * s, 22 * s, color);
 }
 
-// slanted rain drops falling through the scene area
+// slanted rain drops falling across the storm, starting a little past the right edge since
+// they drift left as they fall
 static void drawRainDrops(unsigned long t, int count, int speed, float slant, int top, int fallH, int offsetX)
 {
     for (int i = 0; i < count; i++)
     {
         int y = top + (t * speed / 1000 + (int)(hash01(i + 100) * fallH)) % fallH;
-        int x = SCENE_AREA.x + hash01(i) * (SCENE_AREA.w + 60) - (y - top) * slant + offsetX;
+        int x = FULL_W_AREA.x + hash01(i) * (FULL_W_AREA.w + 60) - (y - top) * slant + offsetX;
         int dx = 2 + slant * 6;
         frame.drawLine(x, y, x - dx, y + 9, RAIN_BLUE);
         frame.drawLine(x + 1, y, x + 1 - dx, y + 9, RAIN_BLUE);
@@ -434,7 +439,7 @@ static void stormBack(unsigned long t)
     // the flash lights up everything behind him
     if (stormAt(t).flash)
     {
-        frame.fillRect(SCENE_AREA.x, SCENE_AREA.y, SCENE_AREA.w, SCENE_AREA.h, STORM_FLASH);
+        frame.fillRect(FULL_W_AREA.x, FULL_W_AREA.y, FULL_W_AREA.w, FULL_W_AREA.h, STORM_FLASH);
     }
 }
 
@@ -491,11 +496,11 @@ struct Scene
 // names have to match the server's Scene list exactly
 static const Scene SCENES[] = {
     {"rain", rainBegin, rainEnd, rainBack, nullptr, SCENE_AREA},
-    {"sun", sunBegin, sunEnd, sunBack, nullptr, SCENE_AREA},
+    {"sun", sunBegin, sunEnd, sunBack, nullptr, FULL_W_AREA},
     {"cloud", nullptr, cloudEnd, nullptr, cloudFront, SCENE_AREA},
     {"snow", nullptr, snowEnd, nullptr, snowFront, SCENE_AREA},
     {"fog", fogBegin, fogEnd, nullptr, fogFront, SCENE_AREA},
-    {"storm", stormBegin, stormEnd, stormBack, stormFront, SCENE_AREA},
+    {"storm", stormBegin, stormEnd, stormBack, stormFront, FULL_W_AREA},
 };
 static const size_t NUM_SCENES = sizeof(SCENES) / sizeof(SCENES[0]);
 

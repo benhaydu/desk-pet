@@ -18,10 +18,13 @@ static const Rect ALL = {0, 0, 320, 240};
 static const int TICKER_Y = 196;
 static const int TICKER_H = 240 - TICKER_Y;
 static const Rect BAND = {0, TICKER_Y, 320, TICKER_H};
-// it crawls right to left like a TV ticker: in from the right edge when a game starts, and
-// the last of it out to the left when the game's gone
+
+// it crawls right to left like a TV ticker, but only when something happens: in from the right
+// edge, the games crossing a few times, then the last of it out to the left
 static const float CRAWL_PX_S = 36;
 static const int CRAWL_GAP = 26; // between one game and the next
+static const float TICKER_PASSES = 6; // each event shows every game crossing this many times
+static const unsigned long TICKER_REMIND_MS = 10 * 60 * 1000UL; // and a game on with nothing happening, this often
 
 // how long each takeover lasts. Goals and touchdowns are the moment, then a scoreboard
 static const unsigned long KICK_MS = 600;       // the puck sliding in, the ball flying
@@ -80,6 +83,8 @@ enum class Event
     OurScore,
     TheirScore,
     Correction, // a score went down: a goal taken back after a review
+    Start,      // it went from not started to being played
+    PeriodEnd,  // the end of a period or quarter, or halftime
     Win,
     Loss
 };
@@ -96,6 +101,7 @@ struct Seen
     char id[12];
     int us, them;
     bool live;
+    bool onBreak; // between periods or quarters
 };
 
 static Seen seen[MAX_GAMES];
@@ -135,6 +141,9 @@ static GameState crawlGames = {}; // what it's showing: the latest games, or the
 static bool crawlOn = false;      // on its way in, crawling, or on its way out
 static bool crawlEnding = false;  // the games are gone, the copies on screen are leaving
 static unsigned long crawlStart = 0;
+static float passesLeft = 0;      // how many more times the games cross for the last event, 0 = none
+static float passesSeenAt = 0;    // crawlTravelled() last frame, so only what was on screen counts
+static unsigned long lastRunAt = 0; // when the last event started the ticker
 static int crawlWidth = 0;         // one set of games as wide as it was last frame, 0 before the first
 static float crawlStopAt = 0;    // how far it had gone when the games went
 static bool crawlHidden = false; // something else is using the band for now
@@ -302,6 +311,10 @@ static const char *eventName(Event e)
         return "their score";
     case Event::Correction:
         return "correction";
+    case Event::Start:
+        return "start";
+    case Event::PeriodEnd:
+        return "period end";
     case Event::Win:
         return "win";
     case Event::Loss:
@@ -309,6 +322,12 @@ static const char *eventName(Event e)
     default:
         return "nothing";
     }
+}
+
+// ESPN's short status between periods or quarters: "End of 1st", "End of 3rd", "Halftime"
+static bool isBreak(const char *detail)
+{
+    return strncmp(detail, "End", 3) == 0 || strncmp(detail, "Half", 4) == 0;
 }
 
 // compares one game with what it was last time, and remembers it as it is now
@@ -321,15 +340,19 @@ static Change compare(Seen &s, const TeamGame &t)
         s.us = t.usScore;
         s.them = t.themScore;
         s.live = t.live;
+        s.onBreak = isBreak(t.detail);
         return {Event::FirstLook, ScoreKind::None};
     }
 
     int usJump = t.usScore - s.us;
     int themJump = t.themScore - s.them;
     bool ended = s.live && !t.live;
+    bool started = !s.live && t.live;
+    bool breakStarted = isBreak(t.detail) && !s.onBreak;
     s.us = t.usScore;
     s.them = t.themScore;
     s.live = t.live;
+    s.onBreak = isBreak(t.detail);
 
     // the end comes first: a shootout winner raises the score and ends the game in one answer,
     // and that's a win, not just a goal
@@ -348,6 +371,14 @@ static Change compare(Seen &s, const TeamGame &t)
     if (themJump > 0)
     {
         return {Event::TheirScore, ScoreKind::None};
+    }
+    if (started)
+    {
+        return {Event::Start, ScoreKind::None};
+    }
+    if (breakStarted)
+    {
+        return {Event::PeriodEnd, ScoreKind::None};
     }
     return {Event::None, ScoreKind::None};
 }
@@ -610,7 +641,7 @@ static void drawIce(uint16_t bg, bool circle)
     }
 }
 
-// the goal light above the net, beams sweeping round
+
 // the goal light above the net, in our colour rather than red, beams sweeping round
 static void drawGoalLight(unsigned long since, uint16_t bg, uint16_t colour)
 {
@@ -654,7 +685,7 @@ static void drawUmbrellas(unsigned long e, uint16_t bg, int r, int baseY)
     }
 }
 
-// Toronto along the bottom, rising into place, the CN Tower in the middle
+
 // Toronto along the bottom, rising into place, the CN Tower in the middle
 static void drawSkyline(unsigned long e, uint16_t colour)
 {
@@ -724,7 +755,6 @@ static void scoreLine(char *out, size_t size, const TeamGame &g)
     snprintf(out, size, "%s %d - %d %s", g.us, g.usScore, g.themScore, g.them);
 }
 
-// after the moment: big logos, the score, the clock, and what happened
 // after the moment: big logos, the score, the clock, and what happened
 static void drawBoard(const TeamGame &g, uint16_t bg, const char *label)
 {
@@ -948,9 +978,22 @@ static void drawSummary()
 
 // the crawl
 
+static bool previewing()
+{
+    return previewUntil != 0 && millis() < previewUntil;
+}
+
 static const GameState &tickerSource()
 {
-    return previewUntil != 0 && millis() < previewUntil ? preview : latest;
+    return previewing() ? preview : latest;
+}
+
+// something happened: show the games for a few passes. A new event while it's up starts the
+// count again, so a goal right after the end of a period still gets its full run
+static void startRun()
+{
+    passesLeft = TICKER_PASSES;
+    lastRunAt = millis();
 }
 
 static float crawlTravelled()
@@ -1030,7 +1073,6 @@ static void drawCrawl()
 
     // a game's text changing width (a goal, the clock going from 10:00 to 9:59, "Final") moves
     // copy k by k times the change, thousands of pixels an hour into a game. So the start moves
-    // too, by just enough that the copy on screen stays where it was: its x is 320 - t + k * w,
     // so t has to change by k times the change in w, and t comes from how long ago the start was
     if (crawlWidth > 0 && w != crawlWidth)
     {
@@ -1044,7 +1086,6 @@ static void drawCrawl()
 
     // copy k starts at 320 - travelled + k * w: ...
 
-    // copy k starts at 320 - travelled + k * w: the first came in from the right edge and each
     // after it follows on. While leaving, no new copies join the end
     float t = crawlTravelled();
     int first = max(0, (int)floorf((t - 320) / w));
@@ -1164,6 +1205,10 @@ void gameResult(const GameState &g)
             rememberMissed(t); // no horns during focus, the summary shows it after
             continue;
         }
+        if (c.event != Event::None)
+        {
+            startRun(); // anything worth a log line is worth a few passes of the ticker
+        }
         if (c.event == Event::Win)
         {
             queueShow(Show::Win, t);
@@ -1254,10 +1299,40 @@ void updateGame()
         }
     }
 
-    // the crawl: on while there's a game, leaving once there isn't. Focus stops it on the spot,
-    // with no crawling out and no wiping: the vine is about to take over that part of the screen
+    // out of the way of everything else that uses the band, or the whole screen. Also while a
+    // celebration waits to start, so the ticker can't give the new score away first (unless he's
+    // asleep, when the celebration waits for morning but the ticker doesn't)
+    crawlHidden = aside || showing != Show::None || (pending != Show::None && !asleep);
+
+    // a game that's on, but nothing's happened for a while: show it anyway
+    bool anyLive = false;
+    for (int i = 0; i < latest.count; i++)
+    {
+        anyLive = anyLive || latest.games[i].live;
+    }
+    if (anyLive && passesLeft <= 0 && now - lastRunAt >= TICKER_REMIND_MS)
+    {
+        startRun();
+    }
+
+    // count the passes down, but only while they're on screen: time behind a celebration or a
+    // question doesn't use them up. One pass is the crawl moving one set of games' width
+    if (crawlOn && !crawlEnding && !crawlHidden && passesLeft > 0)
+    {
+        int w = crawlPattern(0, false);
+        if (w > 0)
+        {
+            passesLeft -= (crawlTravelled() - passesSeenAt) / w;
+        }
+    }
+    passesSeenAt = crawlOn ? crawlTravelled() : 0;
+
+    // the crawl: on while there are passes to show (or a preview), leaving once there aren't. A
+    // run that starts behind a celebration waits for it, so it slides in afterwards instead of
+    // cutting in halfway. Focus stops it on the spot, with no crawling out and no wiping: the
+    // vine is about to take over that part of the screen
     const GameState &src = tickerSource();
-    bool want = src.count > 0;
+    bool want = src.count > 0 && (passesLeft > 0 || previewing()) && (crawlOn || !crawlHidden);
     if (inFocus)
     {
         crawlOn = false;
@@ -1283,9 +1358,7 @@ void updateGame()
     {
         crawlOn = false;
     }
-    // out of the way of everything else that uses the band, or the whole screen
-    crawlHidden = aside || showing != Show::None;
-
+    
     // something just took the band over: its last frame would otherwise sit there frozen, so
     // redraw the whole screen once without it. A takeover covers everything anyway
     if (crawlWasDrawn && crawlHidden && showing == Show::None)

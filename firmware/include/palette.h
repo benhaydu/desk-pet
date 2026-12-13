@@ -25,4 +25,6 @@ constexpr uint16_t CLOUD = hex565(0x2E3846);
 
 constexpr uint16_t HEADBAND = hex565(0x4A5564);
 constexpr uint16_t CUPS = hex565(0x5A6573);
+
+constexpr uint16_t GLOVES = hex565(0x8B5E3C); // hand colour gripping paper, look like gloves and light enough to stand out on both the paper and the background.
 }

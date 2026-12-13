@@ -3,6 +3,7 @@
 #include <math.h>
 #include "colors.h"
 #include "reading.h"
+#include "palette.h"
 
 extern TFT_eSprite frame;
 
@@ -13,7 +14,6 @@ static constexpr uint16_t INK = rgb565(70, 70, 70);       // mastheads and headl
 static constexpr uint16_t TEXT = rgb565(150, 148, 140);   // body text lines
 static constexpr uint16_t PHOTO = rgb565(175, 172, 164);
 static constexpr uint16_t EDGE = rgb565(180, 175, 163);   // the paper's thickness along the top
-
 // the paper is designed flat, PAPER_W x PAPER_H, and every piece of it is mapped onto the
 // leaning shape when it's drawn
 static const float PAPER_W = 180;
@@ -346,7 +346,7 @@ void drawReading()
     {
         int hx, hy;
         mapPoint(side < 0 ? 0 : PAPER_W, HAND_V, hx, hy);
-        frame.fillRoundRect(hx - 7 + side * 2, hy - 10, 14, 20, 6, TFT_WHITE);
+        frame.fillRoundRect(hx - 7 + side * 2, hy - 10, 14, 20, 6, pal::GLOVES);
     }
 }
 
